@@ -211,6 +211,10 @@ test('offline desktop UI side drawers, full transaction workflows, confirmations
     await page.locator('.drawer').getByLabel('Payment date').fill('2026-11-12')
     await page
       .locator('.drawer')
+      .getByLabel('Allocate oldest invoices first; excess becomes an advance')
+      .check()
+    await page
+      .locator('.drawer')
       .getByLabel('Party', { exact: true })
       .selectOption({ label: 'TEST SUPPLIER' })
     await page
@@ -370,6 +374,75 @@ test('offline desktop UI side drawers, full transaction workflows, confirmations
     await page.getByLabel('Search Purchases').fill('BK-P-101')
     await expect(page.locator('main table').getByText('BK-P-101', { exact: true })).toBeVisible()
     await page.getByLabel('Search Purchases').fill('')
+
+    // 9b. Pending invoice multi-select, partial payment, per-invoice discount & pure discount closure
+    await page.getByRole('button', { name: 'Payments', exact: true }).click()
+    await page.getByRole('button', { name: 'Add payment', exact: true }).click()
+    await expect(page.locator('.drawer')).toBeVisible()
+    await page.locator('.drawer').getByLabel('Payment date').fill('2026-11-12')
+    await page.locator('.drawer').getByLabel('Direction').selectOption('receive')
+    await page
+      .locator('.drawer')
+      .getByLabel('Party', { exact: true })
+      .selectOption({ label: 'TEST CUSTOMER' })
+    await expect(page.locator('.alloc-table tbody tr')).toHaveCount(2)
+    // Pay ONLY the latest sale (second row); earlier sale must stay Pending
+    await page.locator('.alloc-table tbody tr').nth(1).locator('input[type="checkbox"]').check()
+    await page
+      .locator('.drawer')
+      .getByLabel(/Cash \/ bank account/)
+      .selectOption({ label: 'Cash in Hand' })
+    await page.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(page.locator('.drawer')).toHaveCount(0)
+
+    await page.getByRole('button', { name: 'Sale', exact: true }).click()
+    await expect(page.locator('main table .status.paid')).toHaveCount(1)
+    await expect(page.locator('main table .status.pending')).toHaveCount(1)
+
+    // Partial payment + rupee discount on remaining sale
+    await page.getByRole('button', { name: 'Payments', exact: true }).click()
+    await page.getByRole('button', { name: 'Add payment', exact: true }).click()
+    await page.locator('.drawer').getByLabel('Payment date').fill('2026-11-13')
+    await page.locator('.drawer').getByLabel('Direction').selectOption('receive')
+    await page
+      .locator('.drawer')
+      .getByLabel('Party', { exact: true })
+      .selectOption({ label: 'TEST CUSTOMER' })
+    await expect(page.locator('.alloc-table tbody tr')).toHaveCount(1)
+    const row0 = page.locator('.alloc-table tbody tr').first()
+    await row0.locator('input[type="checkbox"]').check()
+    await row0.getByLabel(/Received /).fill('25000')
+    await row0.getByLabel(/Discount /).fill('5000')
+    await expect(row0.locator('.status.partial')).toContainText('70,000.00')
+    await page
+      .locator('.drawer')
+      .getByLabel(/Cash \/ bank account/)
+      .selectOption({ label: 'Cash in Hand' })
+    await page.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(page.locator('.drawer')).toHaveCount(0)
+
+    await page.getByRole('button', { name: 'Sale', exact: true }).click()
+    await expect(page.locator('main table .status.partial')).toContainText('Partial')
+
+    // Pure-discount closure of remaining ₹70,000 without selecting a bank account
+    await page.getByRole('button', { name: 'Payments', exact: true }).click()
+    await page.getByRole('button', { name: 'Add payment', exact: true }).click()
+    await page.locator('.drawer').getByLabel('Payment date').fill('2026-11-14')
+    await page.locator('.drawer').getByLabel('Direction').selectOption('receive')
+    await page
+      .locator('.drawer')
+      .getByLabel('Party', { exact: true })
+      .selectOption({ label: 'TEST CUSTOMER' })
+    const pureRow = page.locator('.alloc-table tbody tr').first()
+    await pureRow.locator('input[type="checkbox"]').check()
+    await pureRow.getByLabel(/Received /).fill('0')
+    await pureRow.getByLabel(/Discount /).fill('70000')
+    await expect(page.locator('.pure-disc-note')).toBeVisible()
+    await page.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(page.locator('.drawer')).toHaveCount(0)
+
+    await page.getByRole('button', { name: 'Sale', exact: true }).click()
+    await expect(page.locator('main table .status.paid')).toHaveCount(2)
 
     // 10. Verify date filters and all 18 destinations cleanly
     await page.getByRole('button', { name: 'This FY', exact: true }).click()

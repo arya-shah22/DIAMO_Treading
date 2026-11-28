@@ -22,7 +22,7 @@ export function openDatabase(path: string, kind: 'app' | 'company'): Db {
   const version = (
     db.prepare('SELECT max(version) AS v FROM schema_migrations').get() as { v: number }
   ).v
-  if (version > 9) {
+  if (version > 10) {
     throw Error('This database requires a newer application version')
   }
 
@@ -218,6 +218,64 @@ export function openDatabase(path: string, kind: 'app' | 'company'): Db {
       }
       db.exec('INSERT INTO schema_migrations(version) VALUES(9)')
     })()
+  }
+
+  if (version < 10) {
+    if (kind === 'company') db.pragma('foreign_keys=OFF')
+    try {
+      db.transaction(() => {
+        if (kind === 'company') {
+          db.exec(`
+            INSERT OR IGNORE INTO accounts(code,name,kind,control) VALUES
+              ('DISC_EXP','DISCOUNT ALLOWED','expense',1),
+              ('DISC_INC','DISCOUNT RECEIVED','income',1);
+
+            CREATE TABLE payments_v10(
+              id INTEGER PRIMARY KEY,
+              number TEXT UNIQUE NOT NULL,
+              party_id INTEGER NOT NULL REFERENCES parties(id),
+              payment_date TEXT NOT NULL,
+              direction TEXT NOT NULL CHECK(direction IN('pay','receive')),
+              fund_account_id INTEGER REFERENCES accounts(id),
+              amount INTEGER NOT NULL CHECK(amount>=0),
+              discount_total INTEGER NOT NULL DEFAULT 0 CHECK(discount_total>=0),
+              mode TEXT NOT NULL,
+              reference TEXT,
+              remarks TEXT,
+              status TEXT NOT NULL CHECK(status IN('draft','posted','cancelled')),
+              journal_id INTEGER REFERENCES journal_entries(id),
+              CHECK(amount>0 OR discount_total>0)
+            );
+            INSERT INTO payments_v10(id,number,party_id,payment_date,direction,fund_account_id,amount,discount_total,mode,reference,remarks,status,journal_id)
+              SELECT id,number,party_id,payment_date,direction,fund_account_id,amount,0,mode,reference,remarks,status,journal_id FROM payments;
+            DROP TABLE payments;
+            ALTER TABLE payments_v10 RENAME TO payments;
+
+            CREATE TABLE payment_allocations_v10(
+              id INTEGER PRIMARY KEY,
+              payment_id INTEGER NOT NULL REFERENCES payments(id),
+              open_item_id INTEGER NOT NULL REFERENCES open_items(id),
+              amount INTEGER NOT NULL CHECK(amount>=0),
+              discount INTEGER NOT NULL DEFAULT 0 CHECK(discount>=0),
+              active INTEGER DEFAULT 1 CHECK(active IN(0,1)),
+              CHECK(amount>0 OR discount>0)
+            );
+            INSERT INTO payment_allocations_v10(id,payment_id,open_item_id,amount,discount,active)
+              SELECT id,payment_id,open_item_id,amount,0,active FROM payment_allocations;
+            DROP TABLE payment_allocations;
+            ALTER TABLE payment_allocations_v10 RENAME TO payment_allocations;
+            CREATE INDEX IF NOT EXISTS payment_bill ON payment_allocations(open_item_id,active);
+          `)
+        }
+        db.exec('INSERT INTO schema_migrations(version) VALUES(10)')
+      })()
+      if (kind === 'company') {
+        const fkErrors = db.pragma('foreign_key_check') as unknown[]
+        if (fkErrors.length) throw Error('Foreign key integrity check failed in v10 migration')
+      }
+    } finally {
+      if (kind === 'company') db.pragma('foreign_keys=ON')
+    }
   }
 
   return db

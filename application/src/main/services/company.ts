@@ -245,7 +245,7 @@ export class CompanyService {
   }
   outstanding(id: number) {
     return this.one(
-      `SELECT o.*,o.amount-coalesce((SELECT sum(a.amount) FROM payment_allocations a JOIN payments p ON p.id=a.payment_id WHERE a.open_item_id=o.id AND a.active=1 AND p.status='posted'),0)-coalesce((SELECT sum(a.amount) FROM advance_allocations a WHERE a.open_item_id=o.id AND a.active=1),0) outstanding FROM open_items o WHERE o.id=? AND o.active=1`,
+      `SELECT o.*,o.amount-coalesce((SELECT sum(a.amount+a.discount) FROM payment_allocations a JOIN payments p ON p.id=a.payment_id WHERE a.open_item_id=o.id AND a.active=1 AND p.status='posted'),0)-coalesce((SELECT sum(a.amount) FROM advance_allocations a WHERE a.open_item_id=o.id AND a.active=1),0) outstanding FROM open_items o WHERE o.id=? AND o.active=1`,
       id,
     )
   }
@@ -744,33 +744,47 @@ export class CompanyService {
   payment(t: Payment) {
     this.validateDate(t.date)
     this.party(t.partyId)
-    this.fund(t.accountId)
+    const fundAccountId = t.amount > 0 ? t.accountId ?? null : null
+    if (t.amount > 0) {
+      if (!fundAccountId) throw Error('Cash or bank account is required when payment amount > 0')
+      this.fund(fundAccountId)
+    }
+    const candidates = t.automatic
+      ? this.all(
+          'SELECT id FROM open_items WHERE party_id=? AND active=1 AND bill_date<=? ORDER BY bill_date,id',
+          t.partyId,
+          t.date,
+        ).map((o) => ({ itemId: o.id, amount: Number.MAX_SAFE_INTEGER, discount: 0 }))
+      : t.allocations
+    if (new Set(candidates.map((c) => c.itemId)).size !== candidates.length)
+      throw Error('Duplicate invoice allocation')
+    const allocatedCash = t.automatic ? 0 : candidates.reduce((s, a) => s + a.amount, 0)
+    const plannedDiscount = t.automatic ? 0 : candidates.reduce((s, a) => s + (a.discount ?? 0), 0)
+    if (!t.automatic && allocatedCash > t.amount)
+      throw Error('Payment amount cannot be less than allocated invoice payments')
+    if (t.amount === 0 && plannedDiscount <= 0)
+      throw Error('Enter a positive payment amount or discount')
+    if (t.automatic && t.amount <= 0)
+      throw Error('Automatic allocation requires a positive cash/bank amount')
     const number = this.sequence(t.direction === 'pay' ? 'PAY' : 'REC', t.date)
     const id = Number(
       this.run(
-        "INSERT INTO payments(number,party_id,payment_date,direction,fund_account_id,amount,mode,reference,remarks,status) VALUES(?,?,?,?,?,?,?,?,?,'posted')",
+        "INSERT INTO payments(number,party_id,payment_date,direction,fund_account_id,amount,discount_total,mode,reference,remarks,status) VALUES(?,?,?,?,?,?,?,?,?,?,'posted')",
         number,
         t.partyId,
         t.date,
         t.direction,
-        t.accountId,
+        fundAccountId,
         t.amount,
+        plannedDiscount,
         t.mode,
         t.reference,
         t.remarks,
       ).lastInsertRowid,
     )
     let remaining = t.amount
+    let appliedDiscount = 0
     const entries: { accountId: number; debit: number; credit: number }[] = []
-    const candidates = t.automatic
-      ? this.all(
-          'SELECT id FROM open_items WHERE party_id=? AND active=1 AND bill_date<=? ORDER BY bill_date,id',
-          t.partyId,
-          t.date,
-        ).map((o) => ({ itemId: o.id, amount: Number.MAX_SAFE_INTEGER }))
-      : t.allocations
-    if (new Set(candidates.map((c) => c.itemId)).size !== candidates.length)
-      throw Error('Duplicate invoice allocation')
     for (const a of candidates) {
       const o = this.outstanding(a.itemId)
       const receivable = ['sale', 'opening_receivable'].includes(o.kind)
@@ -781,24 +795,30 @@ export class CompanyService {
         o.bill_date > t.date
       )
         throw Error('Payment allocation has incompatible party, direction or date')
-      const v = t.automatic ? Math.min(remaining, o.outstanding) : a.amount
-      if (!v) continue
-      if (v > remaining || v > o.outstanding)
-        throw Error('Allocation exceeds payment or invoice outstanding')
+      const vCash = t.automatic ? Math.min(remaining, o.outstanding) : a.amount
+      const vDisc = t.automatic ? 0 : (a.discount ?? 0)
+      const settled = vCash + vDisc
+      if (!settled) continue
+      if (vCash > remaining || settled > o.outstanding)
+        throw Error('Allocation (payment + discount) exceeds payment or invoice outstanding')
       this.run(
-        'INSERT INTO payment_allocations(payment_id,open_item_id,amount) VALUES(?,?,?)',
+        'INSERT INTO payment_allocations(payment_id,open_item_id,amount,discount) VALUES(?,?,?,?)',
         id,
         o.id,
-        v,
+        vCash,
+        vDisc,
       )
       entries.push({
         accountId: o.account_id,
-        debit: t.direction === 'pay' ? v : 0,
-        credit: t.direction === 'receive' ? v : 0,
+        debit: t.direction === 'pay' ? settled : 0,
+        credit: t.direction === 'receive' ? settled : 0,
       })
-      remaining -= v
+      remaining -= vCash
+      appliedDiscount += vDisc
       if (!remaining && t.automatic) break
     }
+    if (appliedDiscount !== plannedDiscount)
+      throw Error('Discount allocations do not match selected invoice balances')
     if (remaining) {
       const code = t.direction === 'pay' ? 'ADV_PAID' : 'ADV_REC'
       this.run(
@@ -811,16 +831,26 @@ export class CompanyService {
       )
       entries.push(this.entry(code, t.direction === 'pay' ? remaining : -remaining))
     }
-    entries.push({
-      accountId: t.accountId,
-      debit: t.direction === 'receive' ? t.amount : 0,
-      credit: t.direction === 'pay' ? t.amount : 0,
-    })
+    if (appliedDiscount > 0) {
+      const discCode = t.direction === 'receive' ? 'DISC_EXP' : 'DISC_INC'
+      entries.push({
+        accountId: this.account(discCode),
+        debit: t.direction === 'receive' ? appliedDiscount : 0,
+        credit: t.direction === 'pay' ? appliedDiscount : 0,
+      })
+    }
+    if (t.amount > 0 && fundAccountId) {
+      entries.push({
+        accountId: fundAccountId,
+        debit: t.direction === 'receive' ? t.amount : 0,
+        credit: t.direction === 'pay' ? t.amount : 0,
+      })
+    }
     const jid = this.journal(t.date, 'payment', id, entries, number)
     this.run('UPDATE payments SET journal_id=? WHERE id=?', jid, id)
-    this.fundsCheck(t.confirmNegative)
+    if (t.amount > 0) this.fundsCheck(t.confirmNegative)
     this.audit('payment', id, 'post', null, t, '', t.date)
-    return { id, number, advance: remaining }
+    return { id, number, advance: remaining, discount: appliedDiscount }
   }
   applyAdvance(t: { advanceId: number; itemId: number; amount: number; date: string }) {
     const a = this.one(
@@ -1812,23 +1842,36 @@ export class CompanyService {
       }
     })
     const openItems = this.all(
-      'SELECT o.*,p.name party FROM open_items o JOIN parties p ON p.id=o.party_id WHERE o.active=1 AND o.bill_date<=? ORDER BY o.bill_date,o.id',
+      `SELECT o.*,p.name party,coalesce(pur.slip_no,sal.slip_no,'') slip_no
+       FROM open_items o
+       JOIN parties p ON p.id=o.party_id
+       LEFT JOIN purchases pur ON pur.id=o.purchase_id
+       LEFT JOIN sales sal ON sal.id=o.sale_id
+       WHERE o.active=1 AND o.bill_date<=?
+       ORDER BY o.bill_date,o.id`,
       q.to,
     ).map<Row>((o) => {
-      const paid = this.one(
-        "SELECT coalesce(sum(a.amount),0) n FROM payment_allocations a JOIN payments p ON p.id=a.payment_id WHERE a.open_item_id=? AND a.active=1 AND p.status='posted' AND p.payment_date<=?",
+      const paidRow = this.one(
+        "SELECT coalesce(sum(a.amount),0) paidCash,coalesce(sum(a.discount),0) discountTotal FROM payment_allocations a JOIN payments p ON p.id=a.payment_id WHERE a.open_item_id=? AND a.active=1 AND p.status='posted' AND p.payment_date<=?",
         o.id,
         q.to,
-      ).n
+      )
       const advances = this.one(
         'SELECT coalesce(sum(amount),0) n FROM advance_allocations WHERE open_item_id=? AND active=1 AND allocation_date<=?',
         o.id,
         q.to,
       ).n
+      const paidCash = paidRow.paidCash + advances
+      const discount = paidRow.discountTotal
+      const settled = paidCash + discount
+      const outstanding = o.amount - settled
       return {
         ...o,
-        paid: paid + advances,
-        outstanding: o.amount - paid - advances,
+        paid_cash: paidCash,
+        discount,
+        paid: settled,
+        outstanding,
+        settlement_status: settled === 0 ? 'Pending' : outstanding <= 0 ? 'Paid' : 'Partial',
         overdue: Boolean(o.due_date && o.due_date < q.to),
       }
     })
@@ -1895,6 +1938,9 @@ export class CompanyService {
         stone:
           this.all('SELECT * FROM diamond_stones WHERE purchase_item_id=?', item.id)[0] ?? null,
       }))
+      const outstanding = openItems
+        .filter((o) => o.purchase_id === d.id)
+        .reduce((s, o) => s + o.outstanding, 0)
       return {
         ...d,
         items,
@@ -1902,9 +1948,16 @@ export class CompanyService {
           'SELECT e.*,a.name account FROM purchase_expenses e LEFT JOIN accounts a ON a.id=e.fund_account_id WHERE e.purchase_id=?',
           d.id,
         ),
-        outstanding: openItems
-          .filter((o) => o.purchase_id === d.id)
-          .reduce((s, o) => s + o.outstanding, 0),
+        outstanding,
+        paid_amount: d.status === 'cancelled' ? 0 : Math.max(0, d.supplier_total - outstanding),
+        settlement_status:
+          d.status === 'cancelled'
+            ? 'Cancelled'
+            : outstanding <= 0
+              ? 'Paid'
+              : outstanding < d.supplier_total
+                ? 'Partial'
+                : 'Pending',
         ...invoiceCurrencySummary(items, d.supplier_total),
       }
     })
@@ -1939,6 +1992,9 @@ export class CompanyService {
           l.id,
         ),
       }))
+      const outstanding = openItems
+        .filter((o) => o.sale_id === d.id)
+        .reduce((s, o) => s + o.outstanding, 0)
       return {
         ...d,
         items,
@@ -1950,20 +2006,27 @@ export class CompanyService {
         cogs,
         brokerage,
         profit: d.status === 'cancelled' ? 0 : d.invoice_total - brokerage - cogs,
-        outstanding: openItems
-          .filter((o) => o.sale_id === d.id)
-          .reduce((s, o) => s + o.outstanding, 0),
+        outstanding,
+        paid_amount: d.status === 'cancelled' ? 0 : Math.max(0, d.invoice_total - outstanding),
+        settlement_status:
+          d.status === 'cancelled'
+            ? 'Cancelled'
+            : outstanding <= 0
+              ? 'Paid'
+              : outstanding < d.invoice_total
+                ? 'Partial'
+                : 'Pending',
         ...invoiceCurrencySummary(items, d.invoice_total),
       }
     })
     const payments = this.all(
-      'SELECT d.*,p.name party FROM payments d JOIN parties p ON p.id=d.party_id WHERE d.payment_date BETWEEN ? AND ? ORDER BY d.payment_date DESC,d.id DESC',
+      "SELECT d.*,p.name party,coalesce(acc.name,'DISCOUNT ADJUSTMENT') account_name FROM payments d JOIN parties p ON p.id=d.party_id LEFT JOIN accounts acc ON acc.id=d.fund_account_id WHERE d.payment_date BETWEEN ? AND ? ORDER BY d.payment_date DESC,d.id DESC",
       q.from,
       q.to,
     ).map((p) => ({
       ...p,
       allocations: this.all(
-        'SELECT pa.*,o.reference FROM payment_allocations pa JOIN open_items o ON o.id=pa.open_item_id WHERE pa.payment_id=?',
+        "SELECT pa.*,o.reference,o.bill_date,coalesce(pur.slip_no,sal.slip_no,'') slip_no FROM payment_allocations pa JOIN open_items o ON o.id=pa.open_item_id LEFT JOIN purchases pur ON pur.id=o.purchase_id LEFT JOIN sales sal ON sal.id=o.sale_id WHERE pa.payment_id=?",
         p.id,
       ),
     }))

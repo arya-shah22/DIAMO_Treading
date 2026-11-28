@@ -97,19 +97,66 @@ export const trade = z.object({
     .default([]),
   confirmNegative: z.boolean().default(false),
 })
-export const payment = z.object({
-  date,
-  partyId: id,
-  direction: z.enum(['pay', 'receive']),
-  accountId: id,
-  amount: amount.refine((v) => v > 0),
-  mode: upperText,
-  reference: upperOptionalText,
-  remarks: upperOptionalText,
-  automatic: z.boolean().default(true),
-  allocations: z.array(z.object({ itemId: id, amount: amount.refine((v) => v > 0) })).default([]),
-  confirmNegative: z.boolean().default(false),
-})
+export const payment = z
+  .object({
+    date,
+    partyId: id,
+    direction: z.enum(['pay', 'receive']),
+    accountId: id.nullable().optional(),
+    amount,
+    mode: z
+      .string()
+      .trim()
+      .max(500)
+      .transform((s) => (s ? s.toLocaleUpperCase('en-IN') : 'DISCOUNT ADJUSTMENT')),
+    reference: upperOptionalText,
+    remarks: upperOptionalText,
+    automatic: z.boolean().default(true),
+    allocations: z
+      .array(
+        z.object({
+          itemId: id,
+          amount,
+          discount: amount.default(0),
+        }),
+      )
+      .default([]),
+    confirmNegative: z.boolean().default(false),
+  })
+  .superRefine((v, ctx) => {
+    const discountTotal = v.allocations.reduce((s, a) => s + (a.discount ?? 0), 0)
+    if (v.amount <= 0 && discountTotal <= 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Enter a positive payment amount or discount',
+        path: ['amount'],
+      })
+    }
+    if (v.amount > 0 && !v.accountId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Select a cash or bank account',
+        path: ['accountId'],
+      })
+    }
+    if (v.automatic && v.amount <= 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Automatic allocation requires a positive cash/bank amount',
+        path: ['amount'],
+      })
+    }
+    for (let i = 0; i < v.allocations.length; i++) {
+      const a = v.allocations[i]
+      if (a.amount <= 0 && (a.discount ?? 0) <= 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Invoice allocation requires a paid amount or discount',
+          path: ['allocations', i, 'amount'],
+        })
+      }
+    }
+  })
 export const loan = z.object({
   date,
   partyId: id,

@@ -833,7 +833,7 @@ describe('Application identity, isolation, backup, restore and DB upgrades', () 
 
     const upgraded = openDatabase(v1CompanyPath, 'company')
     expect((upgraded.prepare('SELECT max(version) v FROM schema_migrations').get() as any).v).toBe(
-      9,
+      10,
     )
     const qualityCols = upgraded
       .prepare("PRAGMA table_info('qualities')")
@@ -882,7 +882,7 @@ describe('Application identity, isolation, backup, restore and DB upgrades', () 
     const upgradedApp = openDatabase(v1AppPath, 'app')
     expect(
       (upgradedApp.prepare('SELECT max(version) v FROM schema_migrations').get() as any).v,
-    ).toBe(9)
+    ).toBe(10)
     expect((upgradedApp.prepare('SELECT email FROM users WHERE id=1').get() as any).email).toBe(
       'admin@gmail.com',
     )
@@ -1826,7 +1826,7 @@ describe('Application identity, isolation, backup, restore and DB upgrades', () 
     try {
       expect(
         (migrated.prepare('SELECT max(version) v FROM schema_migrations').get() as any).v,
-      ).toBe(9)
+      ).toBe(10)
       expect(
         migrated.prepare('SELECT name,address FROM company_profile').get() as any,
       ).toMatchObject({
@@ -1977,6 +1977,242 @@ describe('Application identity, isolation, backup, restore and DB upgrades', () 
       })
     } finally {
       db.close()
+    }
+  })
+
+  it('supports multi-invoice selection, partial payments, per-invoice discounts, pure-discount closure, and v10 upgrade', () => {
+    const db = openDatabase(join(dir, 'payment-discount.sqlite'), 'company')
+    db.prepare(
+      "INSERT INTO company_profile(id,name,start_date) VALUES(1,'PAY CO','2026-04-01')",
+    ).run()
+    const svc = new CompanyService(db)
+    try {
+      const cashId = svc.account('CASH')
+      const sup = Number(
+        svc.execute('party.save', {
+          name: 'SUPPLIER ONE',
+          roles: ['supplier'],
+          creditDays: 10,
+          active: true,
+        }).id,
+      )
+      const cust = Number(
+        svc.execute('party.save', {
+          name: 'XYZ TRADERS',
+          roles: ['customer'],
+          creditDays: 10,
+          active: true,
+        }).id,
+      )
+      const qId = Number(
+        (
+          svc.execute('quality.save', {
+            name: 'CVD ROUND',
+            inventoryMode: 'bulk',
+            hike: '5',
+            active: true,
+          }) as any
+        ).id,
+      )
+      const pur = svc.execute('purchase.post', {
+        date: '2026-04-01',
+        partyId: sup,
+        dueDays: 10,
+        slipNo: 'P-SLIP-1',
+        lines: [{ qualityId: qId, carats: 4000, rate: '5000', less: '0' }],
+      }) as any
+
+      // Post 4 Sale invoices (₹60,000 each)
+      const salesIds: number[] = []
+      for (let i = 1; i <= 4; i++) {
+        const res = svc.execute('sale.post', {
+          date: `2026-04-0${i + 1}`,
+          partyId: cust,
+          dueDays: 10,
+          slipNo: `S-SLIP-${i}`,
+          lines: [{ qualityId: qId, carats: 1000, rate: '6000', less: '0' }],
+        }) as any
+        salesIds.push(Number(res.id))
+      }
+
+      let snap = svc.snapshot({ from: '2026-04-01', to: '2026-12-31' })
+      const saleItems = salesIds.map((sid) =>
+        snap.openItems.find((o: any) => o.sale_id === sid)!,
+      )
+      expect(saleItems).toHaveLength(4)
+
+      // 1. Receive payment ONLY for latest Sale (#4) -> #1, #2, #3 remain Pending
+      const recLatest = svc.execute('payment.post', {
+        date: '2026-04-10',
+        partyId: cust,
+        direction: 'receive',
+        accountId: cashId,
+        amount: 6000000,
+        mode: 'BANK',
+        automatic: false,
+        allocations: [{ itemId: saleItems[3].id, amount: 6000000, discount: 0 }],
+      }) as any
+      expect(recLatest.advance).toBe(0)
+
+      snap = svc.snapshot({ from: '2026-04-01', to: '2026-12-31' })
+      expect(snap.sales.find((s: any) => s.id === salesIds[3])).toMatchObject({
+        outstanding: 0,
+        settlement_status: 'Paid',
+      })
+      for (let i = 0; i < 3; i++) {
+        expect(snap.sales.find((s: any) => s.id === salesIds[i])).toMatchObject({
+          outstanding: 6000000,
+          settlement_status: 'Pending',
+        })
+      }
+
+      // 2. Partial payments + per-invoice ₹ discount across Sales #1, #2, #3
+      const recPartial = svc.execute('payment.post', {
+        date: '2026-04-12',
+        partyId: cust,
+        direction: 'receive',
+        accountId: cashId,
+        amount: 6000000,
+        mode: 'NEFT',
+        automatic: false,
+        allocations: [
+          { itemId: saleItems[0].id, amount: 2000000, discount: 50000 },
+          { itemId: saleItems[1].id, amount: 2000000, discount: 100000 },
+          { itemId: saleItems[2].id, amount: 2000000, discount: 0 },
+        ],
+      }) as any
+      expect(recPartial.discount).toBe(150000)
+
+      snap = svc.snapshot({ from: '2026-04-01', to: '2026-12-31' })
+      expect(snap.sales.find((s: any) => s.id === salesIds[0])).toMatchObject({
+        outstanding: 3950000,
+        settlement_status: 'Partial',
+      })
+      expect(snap.sales.find((s: any) => s.id === salesIds[1])).toMatchObject({
+        outstanding: 3900000,
+        settlement_status: 'Partial',
+      })
+      expect(snap.sales.find((s: any) => s.id === salesIds[2])).toMatchObject({
+        outstanding: 4000000,
+        settlement_status: 'Partial',
+      })
+      expect(svc.balance(svc.account('DISC_EXP'))).toBe(150000)
+
+      // 3. Pure-discount closure on Sale #1 (Paid ₹0, Discount ₹39,500, no bank account)
+      const pureDisc = svc.execute('payment.post', {
+        date: '2026-04-15',
+        partyId: cust,
+        direction: 'receive',
+        accountId: null,
+        amount: 0,
+        mode: '',
+        automatic: false,
+        allocations: [{ itemId: saleItems[0].id, amount: 0, discount: 3950000 }],
+      }) as any
+      expect(pureDisc.discount).toBe(3950000)
+
+      snap = svc.snapshot({ from: '2026-04-01', to: '2026-12-31' })
+      expect(snap.sales.find((s: any) => s.id === salesIds[0])).toMatchObject({
+        outstanding: 0,
+        settlement_status: 'Paid',
+      })
+      expect(svc.balance(svc.account('DISC_EXP'))).toBe(150000 + 3950000)
+
+      // 4. Pay supplier with partial payment + Discount Received, then cancel and verify reopen
+      const purItem = snap.openItems.find((o: any) => o.purchase_id === pur.id)!
+      const paySup = svc.execute('payment.post', {
+        date: '2026-04-16',
+        partyId: sup,
+        direction: 'pay',
+        accountId: cashId,
+        amount: 5000000,
+        mode: 'RTGS',
+        automatic: false,
+        allocations: [{ itemId: purItem.id, amount: 5000000, discount: 200000 }],
+      }) as any
+      expect(svc.balance(svc.account('DISC_INC'))).toBe(-200000)
+      snap = svc.snapshot({ from: '2026-04-01', to: '2026-12-31' })
+      expect(snap.purchases[0]).toMatchObject({
+        outstanding: 20000000 - 5200000,
+        settlement_status: 'Partial',
+      })
+
+      svc.execute('document.cancel', { kind: 'payment', id: Number(paySup.id), reason: 'TEST REVERT' })
+      expect(svc.balance(svc.account('DISC_INC'))).toBe(0)
+      snap = svc.snapshot({ from: '2026-04-01', to: '2026-12-31' })
+      expect(snap.purchases[0]).toMatchObject({
+        outstanding: 20000000,
+        settlement_status: 'Pending',
+      })
+
+      // 5. Validation guards
+      expect(() =>
+        svc.execute('payment.post', {
+          date: '2026-04-18',
+          partyId: cust,
+          direction: 'receive',
+          accountId: cashId,
+          amount: 1000000,
+          mode: 'CASH',
+          automatic: false,
+          allocations: [{ itemId: saleItems[1].id, amount: 1000000, discount: 3000000 }],
+        }),
+      ).toThrow('exceeds payment or invoice outstanding')
+      expect(() =>
+        svc.execute('payment.post', {
+          date: '2026-04-18',
+          partyId: cust,
+          direction: 'receive',
+          accountId: null,
+          amount: 0,
+          mode: '',
+          automatic: false,
+          allocations: [{ itemId: saleItems[1].id, amount: 0, discount: 0 }],
+        }),
+      ).toThrow()
+
+      // Verify trial balance remains zero after all mixed receipts, discounts & cancellations
+      const tbDiff = snap.accounts.reduce((s: number, a: any) => s + a.balance, 0)
+      expect(tbDiff).toBe(0)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('migrates v9 company database cleanly to v10 preserving existing payments and seeding discount accounts', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'diamo-v9-'))
+    const path = join(dir, 'company.sqlite')
+    // Simulate a pre-v10 database at schema version 9 with 1 posted payment + allocation
+    const raw = new Database(path)
+    raw.exec(companyV1Sql)
+    raw.exec(`
+      INSERT INTO financial_years VALUES('2026-27','2026-04-01','2027-03-31');
+      INSERT INTO company_profile VALUES(1,'V9 CO','','','','2026-04-01');
+      INSERT INTO parties(id,name) VALUES(1,'PARTY V9');
+      INSERT INTO open_items(id,party_id,account_id,kind,reference,bill_date,amount,active) VALUES(1,1,3,'opening_receivable','OP-1','2026-04-01',50000,1);
+      INSERT INTO payments(id,number,party_id,payment_date,direction,fund_account_id,amount,mode,status) VALUES(1,'REC/2026-27/0001',1,'2026-04-02','receive',1,20000,'CASH','posted');
+      INSERT INTO payment_allocations(id,payment_id,open_item_id,amount,active) VALUES(1,1,1,20000,1);
+      INSERT INTO schema_migrations(version) VALUES(2),(3),(4),(5),(6),(7),(8),(9);
+    `)
+    raw.close()
+
+    const migrated = openDatabase(path, 'company')
+    try {
+      const version = (migrated.prepare('SELECT max(version) v FROM schema_migrations').get() as any).v
+      expect(version).toBe(10)
+      expect(migrated.prepare("SELECT code,name FROM accounts WHERE code IN ('DISC_EXP','DISC_INC') ORDER BY code").all()).toEqual([
+        { code: 'DISC_EXP', name: 'DISCOUNT ALLOWED' },
+        { code: 'DISC_INC', name: 'DISCOUNT RECEIVED' },
+      ])
+      const alloc = migrated.prepare('SELECT id,amount,discount FROM payment_allocations WHERE id=1').get() as any
+      expect(alloc).toEqual({ id: 1, amount: 20000, discount: 0 })
+      const pay = migrated.prepare('SELECT id,amount,discount_total FROM payments WHERE id=1').get() as any
+      expect(pay).toEqual({ id: 1, amount: 20000, discount_total: 0 })
+      const svc = new CompanyService(migrated)
+      expect(svc.outstanding(1).outstanding).toBe(30000)
+    } finally {
+      migrated.close()
+      rmSync(dir, { recursive: true, force: true })
     }
   })
 })

@@ -52,6 +52,10 @@ import {
   StoneAvailabilityChip,
   summarizeLinesCurrency,
 } from './components/StoneInventoryUI'
+import {
+  PaymentAllocationSection,
+  SettlementStatusBadge,
+} from './components/PaymentAllocationUI'
 
 const pages = [
   ['Overview', 'Dashboard', LayoutDashboard],
@@ -101,8 +105,9 @@ const drawerTitles: Record<string, string> = {
 }
 
 function getDrawerSize(modal: string): DrawerSize {
-  if (['purchase', 'sale', 'opening', 'detail', 'partyProfile'].includes(modal)) return 'xl'
-  if (['payment', 'journal', 'lot', 'stoneDetail', 'dues'].includes(modal)) return 'lg'
+  if (['purchase', 'sale', 'opening', 'detail', 'partyProfile', 'payment'].includes(modal))
+    return 'xl'
+  if (['journal', 'lot', 'stoneDetail', 'dues'].includes(modal)) return 'lg'
   return 'md'
 }
 
@@ -221,6 +226,25 @@ export default function App() {
         next.dueDays = p
           ? Number(p.credit_days ?? 0)
           : Number(state.settings?.default_credit_days ?? 0)
+      }
+      if (modal === 'payment') {
+        if (key === 'direction' || key === 'partyId') {
+          next.allocations = []
+          if (!next.automatic) {
+            next.amount = next.extraAdvance || ''
+          }
+        } else if (
+          (key === 'allocations' || key === 'extraAdvance' || key === 'automatic') &&
+          !next.automatic
+        ) {
+          const sumCash =
+            (next.allocations ?? []).reduce(
+              (s: number, a: Row) => s + Math.round(Number(a.amount || 0) * 100),
+              0,
+            ) + Math.round(Number(next.extraAdvance || 0) * 100)
+          next.amount =
+            sumCash > 0 ? (sumCash / 100).toFixed(2).replace(/\.00$/, '') : '0'
+        }
       }
       return next
     })
@@ -361,8 +385,9 @@ export default function App() {
       adjustments: [],
       direction: 'pay',
       amount: '',
+      extraAdvance: '',
       mode: 'BANK TRANSFER',
-      automatic: true,
+      automatic: false,
       allocations: [],
       kind: 'taken',
       principal: '',
@@ -583,22 +608,33 @@ export default function App() {
               amount: units(x.amount),
             })),
           })
-        case 'payment':
+        case 'payment': {
+          const allocs = form.automatic
+            ? []
+            : (form.allocations ?? [])
+                .map((a: Row) => ({
+                  itemId: Number(a.itemId),
+                  amount: units(a.amount || 0),
+                  discount: units(a.discount || 0),
+                }))
+                .filter((a: Row) => a.amount > 0 || a.discount > 0)
+          const cashTotal = form.automatic
+            ? units(form.amount || 0)
+            : allocs.reduce((s: number, a: Row) => s + a.amount, 0) +
+              units(form.extraAdvance || 0)
           return void command('payment.post', {
             date: form.date,
             partyId: n('partyId'),
             direction: form.direction,
-            accountId: n('accountId'),
-            amount: units(form.amount),
-            mode: form.mode,
+            accountId: cashTotal > 0 && form.accountId ? Number(form.accountId) : null,
+            amount: cashTotal,
+            mode: cashTotal === 0 ? text('mode') || 'DISCOUNT ADJUSTMENT' : form.mode,
             reference: text('reference'),
             remarks: text('remarks'),
-            automatic: form.automatic,
-            allocations: form.allocations.map((a: Row) => ({
-              itemId: Number(a.itemId),
-              amount: units(a.amount),
-            })),
+            automatic: Boolean(form.automatic),
+            allocations: allocs,
           })
+        }
         case 'advance':
           return void command('advance.apply', {
             advanceId: n('advanceId'),
@@ -804,11 +840,18 @@ export default function App() {
       }))
     }
     if (kind === 'payment') {
-      values.amount = r.amount / 100
+      const activeAllocs = (r.allocations ?? []).filter((a: Row) => a.active)
+      const allocatedCash = activeAllocs.reduce((s: number, a: Row) => s + Number(a.amount || 0), 0)
+      const excessAdvance = Math.max(0, Number(r.amount || 0) - allocatedCash)
+      values.accountId = r.fund_account_id ?? ''
+      values.amount = r.amount ? String(r.amount / 100) : '0'
+      values.extraAdvance = excessAdvance > 0 ? String(excessAdvance / 100) : ''
       values.automatic = false
-      values.allocations = r.allocations
-        .filter((a: Row) => a.active)
-        .map((a: Row) => ({ itemId: a.open_item_id, amount: a.amount / 100 }))
+      values.allocations = activeAllocs.map((a: Row) => ({
+        itemId: a.open_item_id,
+        amount: String((a.amount ?? 0) / 100),
+        discount: String((a.discount ?? 0) / 100),
+      }))
     }
     if (kind === 'loan') {
       values.principal = r.principal / 100
@@ -1268,14 +1311,14 @@ export default function App() {
                           form.lines.map((row: Row, idx: number) =>
                             idx === i
                               ? {
-                                  ...row,
-                                  qualityId: v,
-                                  carats: '',
-                                  lots: [],
-                                  stoneLotId: '',
-                                  rate: '',
-                                  stone: { ...EMPTY_STONE_SPECS },
-                                }
+                                ...row,
+                                qualityId: v,
+                                carats: '',
+                                lots: [],
+                                stoneLotId: '',
+                                rate: '',
+                                stone: { ...EMPTY_STONE_SPECS },
+                              }
                               : row,
                           ),
                         )
@@ -1287,13 +1330,13 @@ export default function App() {
                           form.lines.map((row: Row, idx: number) =>
                             idx === i
                               ? {
-                                  ...row,
-                                  stoneLotId: picked ? picked.lot_id : '',
-                                  carats: picked ? picked.carats / 100 : '',
-                                  lots: picked
-                                    ? [{ lotId: picked.lot_id, carats: picked.carats / 100 }]
-                                    : [],
-                                }
+                                ...row,
+                                stoneLotId: picked ? picked.lot_id : '',
+                                carats: picked ? picked.carats / 100 : '',
+                                lots: picked
+                                  ? [{ lotId: picked.lot_id, carats: picked.carats / 100 }]
+                                  : [],
+                              }
                               : row,
                           ),
                         )
@@ -1530,15 +1573,19 @@ export default function App() {
                     exchangeRate={liveTotals.exchangeRate}
                     size="lg"
                   />
-                  <small>
-                    Final amounts are validated and calculated by the accounting engine.
-                  </small>
+                  <small>Final amounts are validated and calculated by the accounting engine.</small>
                 </div>
               )
             })()}
           </>
         )
-      case 'payment':
+      case 'payment': {
+        const cashTotalPaise = form.automatic
+          ? Math.round(Number(form.amount || 0) * 100)
+          : (form.allocations ?? []).reduce(
+              (s: number, a: Row) => s + Math.round(Number(a.amount || 0) * 100),
+              0,
+            ) + Math.round(Number(form.extraAdvance || 0) * 100)
         return (
           <>
             <div className="form-grid">
@@ -1554,60 +1601,43 @@ export default function App() {
                 true,
               )}
               {f('partyId', 'Party', 'text', options('parties'), true)}
-              {f('accountId', 'Cash / bank account', 'text', funds, true)}
-              {f('amount', 'Amount ₹', 'number', undefined, true)}
-              {f('mode', 'Payment mode', 'text', undefined, true)}
+              {f(
+                'accountId',
+                cashTotalPaise > 0
+                  ? 'Cash / bank account'
+                  : 'Cash / bank account (optional for pure discount)',
+                'text',
+                funds,
+                cashTotalPaise > 0,
+              )}
+              {form.automatic ? (
+                f('amount', 'Amount ₹', 'number', undefined, true)
+              ) : (
+                f('extraAdvance', 'Extra advance / on-account ₹', 'number')
+              )}
+              {f('mode', 'Payment mode', 'text', undefined, cashTotalPaise > 0)}
               {f('reference', 'Reference')}
               {f('remarks', 'Remarks')}
             </div>
-            <label className="check">
+            {!form.automatic && (
+              <PaymentAllocationSection
+                form={form}
+                openItems={state.openItems ?? []}
+                payments={state.payments ?? []}
+                onAllocationsChange={(v) => patch('allocations', v)}
+              />
+            )}
+            <label className="check" style={{ marginTop: 12 }}>
               <input
                 type="checkbox"
-                checked={form.automatic}
+                checked={Boolean(form.automatic)}
                 onChange={(e) => patch('automatic', e.target.checked)}
               />
               Allocate oldest invoices first; excess becomes an advance
             </label>
-            {!form.automatic && (
-              <ListEditor
-                title="Bill allocations"
-                items={form.allocations}
-                setItems={(v) => patch('allocations', v)}
-                empty={{ itemId: '', amount: '' }}
-              >
-                {(r, u) => (
-                  <>
-                    <Field
-                      label="Outstanding bill"
-                      value={r.itemId}
-                      onChange={(v) => u('itemId', v)}
-                      options={(state.openItems ?? [])
-                        .filter(
-                          (o: Row) =>
-                            o.party_id === Number(form.partyId) &&
-                            o.outstanding > 0 &&
-                            ['sale', 'opening_receivable'].includes(o.kind) ===
-                              (form.direction === 'receive'),
-                        )
-                        .map((o: Row) => ({
-                          value: o.id,
-                          label: `${o.reference} · ${money(o.outstanding)}`,
-                        }))}
-                      required
-                    />
-                    <Field
-                      label="Allocate ₹"
-                      value={r.amount}
-                      onChange={(v) => u('amount', v)}
-                      type="number"
-                      required
-                    />
-                  </>
-                )}
-              </ListEditor>
-            )}
           </>
         )
+      }
       case 'advance':
         return (
           <div className="form-grid">
@@ -2367,8 +2397,8 @@ export default function App() {
                 col('color', 'Color / Fancy', (_v, r) =>
                   r.fancy_color
                     ? [r.fancy_color, r.color_intensity, r.color_overtone]
-                        .filter(Boolean)
-                        .join(' · ')
+                      .filter(Boolean)
+                      .join(' · ')
                     : r.color || '—',
                 ),
                 col('clarity', 'Clarity', (v) => v || '—'),
@@ -2513,7 +2543,12 @@ export default function App() {
                 col('stock_total', 'Inventory cost', money),
                 col('outstanding', 'Outstanding', money),
                 col('due_date', 'Due date', displayDate),
-                col('status', 'Status'),
+                col('status', 'Status', (_v, r) => (
+                  <SettlementStatusBadge
+                    docStatus={r.status}
+                    settlementStatus={r.settlement_status}
+                  />
+                )),
               ],
               actions('purchase'),
             )}
@@ -2577,7 +2612,12 @@ export default function App() {
                 col('cogs', 'COGS', money),
                 col('profit', 'Trading profit', money),
                 col('outstanding', 'Outstanding', money),
-                col('status', 'Status'),
+                col('status', 'Status', (_v, r) => (
+                  <SettlementStatusBadge
+                    docStatus={r.status}
+                    settlementStatus={r.settlement_status}
+                  />
+                )),
               ],
               actions('sale'),
             )}
@@ -2714,6 +2754,7 @@ export default function App() {
                 col('party', 'Party'),
                 col('direction', 'Direction'),
                 col('amount', 'Amount', money),
+                col('discount_total', 'Discount', money),
                 col('reference', 'Reference'),
                 col('status', 'Status'),
               ],
@@ -2854,11 +2895,17 @@ export default function App() {
                   state.openItems.filter((o: Row) => o.party_id === Number(partyFilter)),
                   [
                     col('reference', 'Reference'),
+                    col('slip_no', 'Slip No.', (v) => v || '—'),
                     col('kind', 'Type'),
                     col('bill_date', 'Date', displayDate),
                     col('amount', 'Original', money),
+                    col('paid_cash', 'Cash / Adv', money),
+                    col('discount', 'Discount', money),
                     col('paid', 'Settled', money),
                     col('outstanding', 'Outstanding', money),
+                    col('settlement_status', 'Status', (_v, r) => (
+                      <SettlementStatusBadge settlementStatus={r.settlement_status} compact />
+                    )),
                   ],
                   undefined,
                   false,
@@ -3530,7 +3577,12 @@ export default function App() {
                 col('bill_date', 'Date', displayDate),
                 col('supplier_total', 'Total', money),
                 col('outstanding', 'Outstanding', money),
-                col('status', 'Status'),
+                col('status', 'Status', (_v, r) => (
+                  <SettlementStatusBadge
+                    docStatus={r.status}
+                    settlementStatus={r.settlement_status}
+                  />
+                )),
               ])}
             </>
           )}
@@ -3542,7 +3594,12 @@ export default function App() {
                 col('bill_date', 'Date', displayDate),
                 col('invoice_total', 'Total', money),
                 col('outstanding', 'Outstanding', money),
-                col('status', 'Status'),
+                col('status', 'Status', (_v, r) => (
+                  <SettlementStatusBadge
+                    docStatus={r.status}
+                    settlementStatus={r.settlement_status}
+                  />
+                )),
               ])}
             </>
           )}
@@ -3554,6 +3611,7 @@ export default function App() {
                 col('payment_date', 'Date', displayDate),
                 col('direction', 'Direction'),
                 col('amount', 'Amount', money),
+                col('discount_total', 'Discount', money),
                 col('status', 'Status'),
               ])}
             </>
@@ -3612,10 +3670,10 @@ export default function App() {
             <dd>
               {displayDate(
                 detail?.bill_date ??
-                  detail?.payment_date ??
-                  detail?.loan_date ??
-                  detail?.entry_date ??
-                  detail?.transfer_date,
+                detail?.payment_date ??
+                detail?.loan_date ??
+                detail?.entry_date ??
+                detail?.transfer_date,
               )}
             </dd>
             <dt>Status</dt>
@@ -3765,8 +3823,19 @@ export default function App() {
               <h3 className="section-title">Bill allocations</h3>
               {table(
                 'Payment allocations',
-                detail!.allocations.filter((a: Row) => a.active !== 0),
-                [col('reference', 'Invoice'), col('amount', 'Allocated', money)],
+                detail!.allocations
+                  .filter((a: Row) => a.active !== 0)
+                  .map((a: Row) => ({
+                    ...a,
+                    settled_total: Number(a.amount || 0) + Number(a.discount || 0),
+                  })),
+                [
+                  col('reference', 'Invoice'),
+                  col('slip_no', 'Slip No.', (v) => v || '—'),
+                  col('amount', 'Paid / Rec', money),
+                  col('discount', 'Discount', money),
+                  col('settled_total', 'Total settled', money),
+                ],
               )}
             </>
           )}
@@ -3776,10 +3845,11 @@ export default function App() {
               [
                 'Invoice total',
                 detail?.supplier_total ??
-                  detail?.invoice_total ??
-                  detail?.amount ??
-                  detail?.principal,
+                detail?.invoice_total ??
+                detail?.amount ??
+                detail?.principal,
               ],
+              ['Discount total', detail?.discount_total ? detail.discount_total : undefined],
               ['Inventory cost', detail?.stock_total],
               ['Brokerage', detail?.brokerage],
               ['Cost of goods sold', detail?.cogs],
@@ -3803,50 +3873,50 @@ export default function App() {
                 onClick={async () => {
                   const rows: Row[] = detail?.items
                     ? [
-                        ...detail.items.map((l: Row) => ({
-                          Item:
-                            l.quality ??
-                            state.qualities.find((q: Row) => q.id === l.quality_id)?.name ??
-                            '',
-                          Carats: ct(l.carats),
-                          'Rate ₹ / ct': money(Number(l.rate) * 100),
-                          'Less %': l.less_pct,
-                          Amount: money(l.net),
-                        })),
-                        ...(detail.expenses ?? []).map((x: Row) => ({
-                          Item: `Expense (${x.mode}): ${x.description}`,
-                          Carats: '',
-                          'Rate ₹ / ct': '',
-                          'Less %': '',
-                          Amount: money(x.amount),
-                        })),
-                        ...(detail.adjustments ?? []).map((x: Row) => ({
-                          Item: `Adjustment: ${x.description}`,
-                          Carats: '',
-                          'Rate ₹ / ct': '',
-                          'Less %': '',
-                          Amount: money(x.amount),
-                        })),
-                        ...(detail.brokerages ?? []).map((x: Row) => ({
-                          Item: `Brokerage (${x.broker ?? x.broker_id})`,
-                          Carats: '',
-                          'Rate ₹ / ct': x.mode,
-                          'Less %': x.input_value,
-                          Amount: money(x.amount),
-                        })),
-                      ]
+                      ...detail.items.map((l: Row) => ({
+                        Item:
+                          l.quality ??
+                          state.qualities.find((q: Row) => q.id === l.quality_id)?.name ??
+                          '',
+                        Carats: ct(l.carats),
+                        'Rate ₹ / ct': money(Number(l.rate) * 100),
+                        'Less %': l.less_pct,
+                        Amount: money(l.net),
+                      })),
+                      ...(detail.expenses ?? []).map((x: Row) => ({
+                        Item: `Expense (${x.mode}): ${x.description}`,
+                        Carats: '',
+                        'Rate ₹ / ct': '',
+                        'Less %': '',
+                        Amount: money(x.amount),
+                      })),
+                      ...(detail.adjustments ?? []).map((x: Row) => ({
+                        Item: `Adjustment: ${x.description}`,
+                        Carats: '',
+                        'Rate ₹ / ct': '',
+                        'Less %': '',
+                        Amount: money(x.amount),
+                      })),
+                      ...(detail.brokerages ?? []).map((x: Row) => ({
+                        Item: `Brokerage (${x.broker ?? x.broker_id})`,
+                        Carats: '',
+                        'Rate ₹ / ct': x.mode,
+                        'Less %': x.input_value,
+                        Amount: money(x.amount),
+                      })),
+                    ]
                     : detail?.lines
                       ? detail.lines.map((l: Row) => ({
-                          Account: l.account,
-                          Debit: money(l.debit),
-                          Credit: money(l.credit),
-                        }))
+                        Account: l.account,
+                        Debit: money(l.debit),
+                        Credit: money(l.credit),
+                      }))
                       : [
-                          {
-                            Reference: detail?.number,
-                            Amount: money(detail?.amount ?? detail?.principal ?? 0),
-                          },
-                        ]
+                        {
+                          Reference: detail?.number,
+                          Amount: money(detail?.amount ?? detail?.principal ?? 0),
+                        },
+                      ]
                   rows.push(
                     Object.fromEntries(
                       Object.keys(rows[0] ?? {}).map((k, i) => [
@@ -3855,12 +3925,12 @@ export default function App() {
                           ? 'Document total'
                           : i === Object.keys(rows[0] ?? {}).length - 1
                             ? money(
-                                detail?.supplier_total ??
-                                  detail?.invoice_total ??
-                                  detail?.amount ??
-                                  detail?.principal ??
-                                  0,
-                              )
+                              detail?.supplier_total ??
+                              detail?.invoice_total ??
+                              detail?.amount ??
+                              detail?.principal ??
+                              0,
+                            )
                             : '',
                       ]),
                     ),
