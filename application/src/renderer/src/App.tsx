@@ -19,6 +19,7 @@ import {
   Menu,
   Package,
   Plus,
+  Printer,
   Receipt,
   Search,
   Settings,
@@ -56,6 +57,14 @@ import {
   PaymentAllocationSection,
   SettlementStatusBadge,
 } from './components/PaymentAllocationUI'
+import {
+  QuickAddMasterModal,
+  type QuickAddTarget,
+} from './components/QuickAddMasterModal'
+import {
+  DEFAULT_INVOICE_TERMS,
+  InvoicePrintModal,
+} from './components/InvoicePrintModal'
 
 const pages = [
   ['Overview', 'Dashboard', LayoutDashboard],
@@ -132,6 +141,8 @@ export default function App() {
   const [showPassword, setShowPassword] = useState(false)
   const [globalSearch, setGlobalSearch] = useState('')
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null)
+  const [quickAdd, setQuickAdd] = useState<QuickAddTarget | null>(null)
+  const [printDoc, setPrintDoc] = useState<{ kind: string; row: Row } | null>(null)
   const [forgotOpen, setForgotOpen] = useState(false)
   const [loginNotice, setLoginNotice] = useState('')
   const [recoveryModal, setRecoveryModal] = useState<
@@ -356,6 +367,7 @@ export default function App() {
 
   function open(kind: string, row?: Row) {
     setError('')
+    setQuickAdd(null)
     setModal(kind)
     setDetail(null)
     const initial: Row = {
@@ -432,6 +444,7 @@ export default function App() {
         ...state.profile,
         hike: state.settings.global_hike_pct,
         creditDays: state.settings.default_credit_days ?? 0,
+        invoiceTerms: state.settings.invoice_terms ?? DEFAULT_INVOICE_TERMS,
       })
     }
     if (kind === 'settle')
@@ -456,6 +469,8 @@ export default function App() {
     opts?: { value: any; label: string }[],
     required = false,
     uppercase?: boolean,
+    onQuickAdd?: () => void,
+    quickAddLabel?: string,
   ) => (
     <Field
       key={key}
@@ -466,6 +481,8 @@ export default function App() {
       options={opts}
       required={required}
       uppercase={uppercase}
+      onQuickAdd={onQuickAdd}
+      quickAddLabel={quickAddLabel}
     />
   )
 
@@ -687,6 +704,7 @@ export default function App() {
             contact: text('contact'),
             hike: text('hike'),
             creditDays: n('creditDays'),
+            invoiceTerms: String(form.invoiceTerms ?? '').trim(),
           })
         case 'opening':
           return void command('opening.post', {
@@ -730,12 +748,12 @@ export default function App() {
 
   function requestCancel(kind: string, row: Row) {
     setConfirmState({
-      title: `Cancel ${kind} ${row.number ?? ''}`.trim(),
-      message: `This will reverse all accounting, stock, and settlement effects on the original effective date (${displayDate(row.bill_date ?? row.payment_date ?? row.loan_date ?? row.entry_date ?? row.transfer_date)}). Cancelled numbers are never reused.`,
-      confirmLabel: 'Cancel document',
+      title: `Delete ${kind} ${row.number ?? ''}`.trim(),
+      message: `This safely cancels and reverses all accounting, stock, and settlement effects on the original effective date (${displayDate(row.bill_date ?? row.payment_date ?? row.loan_date ?? row.entry_date ?? row.transfer_date)}). Cancelled numbers are never reused.`,
+      confirmLabel: 'Delete',
       danger: true,
       requireReason: true,
-      reasonLabel: 'Reason for cancellation *',
+      reasonLabel: 'Reason for deletion *',
       reasonPlaceholder: 'Enter reason for audit log…',
       onConfirm: async (reason) => {
         setConfirmState(null)
@@ -893,6 +911,9 @@ export default function App() {
 
   const actions = (kind: string) => (r: Row) => (
     <>
+      <button type="button" onClick={() => setPrintDoc({ kind, row: r })}>
+        Print
+      </button>
       <button
         type="button"
         onClick={() => {
@@ -909,7 +930,7 @@ export default function App() {
       )}
       {r.status !== 'cancelled' && !r.reversed && (
         <button type="button" className="danger-text" onClick={() => requestCancel(kind, r)}>
-          Cancel
+          Delete
         </button>
       )}
     </>
@@ -1225,6 +1246,13 @@ export default function App() {
                   )
                   .map((p: Row) => ({ value: p.id, label: p.name })),
                 true,
+                undefined,
+                () =>
+                  setQuickAdd({
+                    kind: 'party',
+                    role: modal === 'purchase' ? 'supplier' : 'customer',
+                  }),
+                modal === 'purchase' ? 'New supplier' : 'New customer',
               )}
               {f('dueDays', 'Due days', 'number')}
               {f('slipNo', 'Slip no.')}
@@ -1278,6 +1306,7 @@ export default function App() {
                           ),
                         )
                       }
+                      onQuickAddQuality={() => setQuickAdd({ kind: 'quality', rowIndex: i })}
                       onOpenExternal={(url) => void openExternalUrl(url)}
                     />
                   )
@@ -1372,6 +1401,12 @@ export default function App() {
                         u('qualityId', v)
                       }}
                       options={options('qualities')}
+                      onQuickAdd={
+                        modal === 'purchase'
+                          ? () => setQuickAdd({ kind: 'quality', rowIndex: i })
+                          : undefined
+                      }
+                      quickAddLabel={modal === 'purchase' ? 'New quality' : undefined}
                       required
                     />
                     <Field
@@ -1496,7 +1531,7 @@ export default function App() {
                   setItems={(v) => patch('brokerages', v)}
                   empty={{ brokerId: '', itemIndex: '', mode: 'percent', value: '' }}
                 >
-                  {(r, u) => (
+                  {(r, u, i) => (
                     <>
                       <Field
                         label="Broker"
@@ -1505,6 +1540,10 @@ export default function App() {
                         options={active('parties')
                           .filter((p: Row) => p.roles.includes('broker'))
                           .map((p: Row) => ({ value: p.id, label: p.name }))}
+                        onQuickAdd={() =>
+                          setQuickAdd({ kind: 'party', role: 'broker', rowIndex: i })
+                        }
+                        quickAddLabel="New broker"
                         required
                       />
                       <Field
@@ -1541,7 +1580,7 @@ export default function App() {
                   setItems={(v) => patch('adjustments', v)}
                   empty={{ description: '', amount: '' }}
                 >
-                  {(r, u) => (
+                  {(r, u, i) => (
                     <>
                       <Field
                         label="Description"
@@ -1748,13 +1787,25 @@ export default function App() {
         )
       case 'settings':
         return (
-          <div className="form-grid">
-            {f('name', 'Company name', 'text', undefined, true)}
-            {f('address', 'Address')}
-            {f('contact', 'Contact')}
-            {f('hike', 'Default stock hike %', 'number', undefined, true)}
-            {f('creditDays', 'Default credit days', 'number')}
-          </div>
+          <>
+            <div className="form-grid">
+              {f('name', 'Company name', 'text', undefined, true)}
+              {f('address', 'Address')}
+              {f('contact', 'Contact')}
+              {f('hike', 'Default stock hike %', 'number', undefined, true)}
+              {f('creditDays', 'Default credit days', 'number')}
+            </div>
+            <div style={{ marginTop: 14 }}>
+              {f(
+                'invoiceTerms',
+                'Terms & conditions (printed invoices)',
+                'textarea',
+                undefined,
+                false,
+                false,
+              )}
+            </div>
+          </>
         )
       case 'opening':
         return (
@@ -3572,60 +3623,80 @@ export default function App() {
           {partyPurchases.length > 0 && (
             <>
               <h3 className="section-title">Purchases</h3>
-              {table('Party purchases', partyPurchases, [
-                col('number', 'Invoice'),
-                col('bill_date', 'Date', displayDate),
-                col('supplier_total', 'Total', money),
-                col('outstanding', 'Outstanding', money),
-                col('status', 'Status', (_v, r) => (
-                  <SettlementStatusBadge
-                    docStatus={r.status}
-                    settlementStatus={r.settlement_status}
-                  />
-                )),
-              ])}
+              {table(
+                'Party purchases',
+                partyPurchases,
+                [
+                  col('number', 'Invoice'),
+                  col('bill_date', 'Date', displayDate),
+                  col('supplier_total', 'Total', money),
+                  col('outstanding', 'Outstanding', money),
+                  col('status', 'Status', (_v, r) => (
+                    <SettlementStatusBadge
+                      docStatus={r.status}
+                      settlementStatus={r.settlement_status}
+                    />
+                  )),
+                ],
+                actions('purchase'),
+              )}
             </>
           )}
           {partySales.length > 0 && (
             <>
               <h3 className="section-title">Sales</h3>
-              {table('Party sales', partySales, [
-                col('number', 'Invoice'),
-                col('bill_date', 'Date', displayDate),
-                col('invoice_total', 'Total', money),
-                col('outstanding', 'Outstanding', money),
-                col('status', 'Status', (_v, r) => (
-                  <SettlementStatusBadge
-                    docStatus={r.status}
-                    settlementStatus={r.settlement_status}
-                  />
-                )),
-              ])}
+              {table(
+                'Party sales',
+                partySales,
+                [
+                  col('number', 'Invoice'),
+                  col('bill_date', 'Date', displayDate),
+                  col('invoice_total', 'Total', money),
+                  col('outstanding', 'Outstanding', money),
+                  col('status', 'Status', (_v, r) => (
+                    <SettlementStatusBadge
+                      docStatus={r.status}
+                      settlementStatus={r.settlement_status}
+                    />
+                  )),
+                ],
+                actions('sale'),
+              )}
             </>
           )}
           {partyPayments.length > 0 && (
             <>
               <h3 className="section-title">Payments</h3>
-              {table('Party payments', partyPayments, [
-                col('number', 'Payment'),
-                col('payment_date', 'Date', displayDate),
-                col('direction', 'Direction'),
-                col('amount', 'Amount', money),
-                col('discount_total', 'Discount', money),
-                col('status', 'Status'),
-              ])}
+              {table(
+                'Party payments',
+                partyPayments,
+                [
+                  col('number', 'Payment'),
+                  col('payment_date', 'Date', displayDate),
+                  col('direction', 'Direction'),
+                  col('amount', 'Amount', money),
+                  col('discount_total', 'Discount', money),
+                  col('status', 'Status'),
+                ],
+                actions('payment'),
+              )}
             </>
           )}
           {partyLoans.length > 0 && (
             <>
               <h3 className="section-title">Loans</h3>
-              {table('Party loans', partyLoans, [
-                col('number', 'Loan'),
-                col('kind', 'Kind'),
-                col('principal', 'Principal', money),
-                col('outstanding', 'Interest due', money),
-                col('status', 'Status'),
-              ])}
+              {table(
+                'Party loans',
+                partyLoans,
+                [
+                  col('number', 'Loan'),
+                  col('kind', 'Kind'),
+                  col('principal', 'Principal', money),
+                  col('outstanding', 'Interest due', money),
+                  col('status', 'Status'),
+                ],
+                actions('loan'),
+              )}
             </>
           )}
           <div className="button-row section-title">
@@ -3866,6 +3937,16 @@ export default function App() {
           </dl>
 
           <div className="button-row">
+            {detail?._kind && (
+              <button
+                type="button"
+                className="primary"
+                onClick={() => setPrintDoc({ kind: detail._kind, row: detail })}
+              >
+                <Printer size={15} />
+                Print invoice
+              </button>
+            )}
             {(['pdf', 'xlsx', 'print'] as const).map((format) => (
               <button
                 type="button"
@@ -4300,6 +4381,7 @@ export default function App() {
             }
             size={getDrawerSize(modal)}
             close={() => {
+              if (quickAdd) return
               setModal(null)
               setError('')
             }}
@@ -4308,8 +4390,105 @@ export default function App() {
           </Drawer>
         )}
 
+        {quickAdd && (
+          <QuickAddMasterModal
+            target={quickAdd}
+            defaultHike={String(state.settings?.global_hike_pct ?? '5')}
+            existingQualities={state.qualities ?? []}
+            onClose={() => setQuickAdd(null)}
+            onUseExistingQuality={(qualityId) => {
+              if (quickAdd.kind === 'quality') {
+                const idx = quickAdd.rowIndex
+                setForm((prev) => {
+                  const updatedLines = (prev.lines ?? []).map((row: Row, j: number) =>
+                    j === idx ? { ...row, qualityId } : row,
+                  )
+                  return {
+                    ...prev,
+                    lines: assignAutoSrToLines(updatedLines, state.qualities ?? []),
+                    _preview: null,
+                    _previewSignature: null,
+                  }
+                })
+              }
+              setQuickAdd(null)
+            }}
+            onSaveParty={async (payload) => {
+              const res = await window.diamo.command(
+                'party.save',
+                payload as never,
+                state.companyId,
+              )
+              if (!res.ok) throw Error(res.error)
+              const stateRes = await window.diamo.state(state.companyId, query)
+              if (stateRes.ok) setState(stateRes.data)
+              const createdId = Number((res.data as Row)?.id)
+              if (quickAdd.kind === 'party' && createdId) {
+                if (quickAdd.role === 'broker' && quickAdd.rowIndex !== undefined) {
+                  const idx = quickAdd.rowIndex
+                  setForm((prev) => ({
+                    ...prev,
+                    brokerages: (prev.brokerages ?? []).map((b: Row, j: number) =>
+                      j === idx ? { ...b, brokerId: createdId } : b,
+                    ),
+                    _preview: null,
+                    _previewSignature: null,
+                  }))
+                } else {
+                  setForm((prev) => ({
+                    ...prev,
+                    partyId: createdId,
+                    dueDays: Number(payload.creditDays ?? prev.dueDays ?? 0),
+                    _preview: null,
+                    _previewSignature: null,
+                  }))
+                }
+              }
+              setQuickAdd(null)
+            }}
+            onSaveQuality={async (payload) => {
+              const res = await window.diamo.command(
+                'quality.save',
+                payload as never,
+                state.companyId,
+              )
+              if (!res.ok) throw Error(res.error)
+              const stateRes = await window.diamo.state(state.companyId, query)
+              if (stateRes.ok) setState(stateRes.data)
+              const freshQualities = stateRes.ok
+                ? (stateRes.data?.qualities ?? [])
+                : (state.qualities ?? [])
+              const createdId = Number((res.data as Row)?.id)
+              if (quickAdd.kind === 'quality' && createdId) {
+                const idx = quickAdd.rowIndex
+                setForm((prev) => {
+                  const updatedLines = (prev.lines ?? []).map((row: Row, j: number) =>
+                    j === idx ? { ...row, qualityId: createdId } : row,
+                  )
+                  return {
+                    ...prev,
+                    lines: assignAutoSrToLines(updatedLines, freshQualities),
+                    _preview: null,
+                    _previewSignature: null,
+                  }
+                })
+              }
+              setQuickAdd(null)
+            }}
+          />
+        )}
+
         {confirmState && (
           <ConfirmDialog state={confirmState} busy={busy} close={() => setConfirmState(null)} />
+        )}
+
+        {printDoc && (
+          <InvoicePrintModal
+            kind={printDoc.kind}
+            doc={printDoc.row}
+            state={state}
+            onClose={() => setPrintDoc(null)}
+          />
         )}
 
         {state.recoveryPrompt && state.pendingRecoveryKey && !modal && (

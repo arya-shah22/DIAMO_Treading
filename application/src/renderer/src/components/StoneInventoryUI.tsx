@@ -539,6 +539,7 @@ export function PurchaseStoneLineEditor({
   qualities,
   onReplaceLine,
   onChangeQuality,
+  onQuickAddQuality,
   onOpenExternal,
 }: {
   index: number
@@ -546,6 +547,7 @@ export function PurchaseStoneLineEditor({
   qualities: { value: any; label: string }[]
   onReplaceLine: (nextLine: Row) => void
   onChangeQuality: (qualityId: any) => void
+  onQuickAddQuality?: () => void
   onOpenExternal: (url: string) => void
 }) {
   const [expanded, setExpanded] = useState(false)
@@ -591,6 +593,8 @@ export function PurchaseStoneLineEditor({
           value={line.qualityId}
           onChange={onChangeQuality}
           options={qualities}
+          onQuickAdd={onQuickAddQuality}
+          quickAddLabel="New quality"
           required
         />
         <Field

@@ -7,7 +7,7 @@ import ExcelJS from 'exceljs'
 import { CompanyService } from '../src/main/services/company'
 import { ApplicationService } from '../src/main/services/application'
 import { openDatabase } from '../src/main/database'
-import { writeReport } from '../src/main/services/reports'
+import { writeReport, buildInvoiceHtml } from '../src/main/services/reports'
 import { hashArgon2id, isLegacyBcryptHash, verifySecret } from '../src/main/services/crypto'
 import type { SafeStorageAdapter } from '../src/main/services/recovery'
 import appV1Sql from '../src/main/database/migrations/app-v1.sql?raw'
@@ -2213,6 +2213,89 @@ describe('Application identity, isolation, backup, restore and DB upgrades', () 
     } finally {
       migrated.close()
       rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('builds XSS-safe 5-section invoice HTML and saves custom invoice terms in settings', () => {
+    const html = buildInvoiceHtml({
+      billTitle: 'SALE INVOICE',
+      statusLabel: 'POSTED · PAID',
+      companyName: 'DIAMO <CO>',
+      companyAddress: 'SURAT <script>alert(1)</script>',
+      companyContact: '+91 9999999999',
+      companyLogoDataUrl: '',
+      partyHeading: 'Customer Details',
+      partyName: 'ABC JEWELS',
+      partyDetails: ['Phone: 9876543210'],
+      metaRows: [
+        { label: 'Invoice No.', value: 'SAL/2026-27/0001' },
+        { label: 'Date', value: '29/11/2026' },
+      ],
+      columns: [
+        { label: 'Sr.', align: 'left' },
+        { label: 'Product Category', align: 'left' },
+        { label: 'Carats', align: 'right' },
+        { label: 'Price / ct', align: 'right' },
+        { label: 'Total Price', align: 'right' },
+        { label: 'Less %', align: 'right' },
+        { label: 'Total Price After Less', align: 'right' },
+      ],
+      lineRows: [
+        [
+          { main: 'IGI-0001' },
+          { main: 'IGI', sub: 'OVAL · D · IF' },
+          { main: '2.00 ct' },
+          { main: '$500.00', sub: '₹42,500.00 @ ₹85 / $' },
+          { main: '$1,000.00', sub: '₹85,000.00 @ ₹85 / $' },
+          { main: '0%' },
+          { main: '$1,000.00', sub: '₹85,000.00 @ ₹85 / $' },
+        ],
+      ],
+      summaryRows: [
+        { label: 'Final Invoice Total (Net Receivable)', main: '$1,000.00', sub: '₹85,000.00 @ ₹85 / $', emphasis: true },
+        { label: 'Total Brokerage', main: '₹1,700.00' },
+      ],
+      amountInWords: 'INR EIGHTY FIVE THOUSAND RUPEES ONLY',
+      remarks: 'Handle carefully',
+      bankLine: 'HDFC BANK · A/C 1234',
+      termsText: '1. Custom diamond clause.\n2. Pay on time.',
+    })
+
+    expect(html).toContain('sec-1')
+    expect(html).toContain('sec-2')
+    expect(html).toContain('sec-3')
+    expect(html).toContain('sec-4')
+    expect(html).toContain('sec-5')
+    expect(html).toContain('size: A4 portrait')
+    expect(html).toContain('min-height: 289mm')
+    expect(html).toContain('gap: 10px')
+    expect(html).toContain('table-layout: fixed')
+    expect(html).toContain('<colgroup>')
+    expect(html).not.toContain('Authorized Signatory')
+    expect(html).not.toContain('Receiver / Party Signature')
+    expect(html).toContain('Total Price After Less')
+    expect(html).toContain('Custom diamond clause.')
+    expect(html).toContain('DIAMO &lt;CO&gt;')
+    expect(html).not.toContain('<script>')
+
+    const db = openDatabase(join(dir, 'terms-settings.sqlite'), 'company')
+    db.prepare(
+      "INSERT INTO company_profile(id,name,start_date) VALUES(1,'TERMS CO','2026-04-01')",
+    ).run()
+    const svc = new CompanyService(db)
+    try {
+      svc.execute('settings.save', {
+        name: 'TERMS CO',
+        address: 'MUMBAI',
+        contact: '12345',
+        hike: '5',
+        creditDays: 14,
+        invoiceTerms: '1. Custom jurisdiction clause.',
+      })
+      const snap = svc.snapshot({ from: '2026-04-01', to: '2026-12-31' })
+      expect(snap.settings.invoice_terms).toBe('1. Custom jurisdiction clause.')
+    } finally {
+      db.close()
     }
   })
 })

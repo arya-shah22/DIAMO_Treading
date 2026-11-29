@@ -1,4 +1,4 @@
-import { type ChangeEvent, type ReactNode } from 'react'
+import { useId, type ChangeEvent, type ReactNode } from 'react'
 import { Plus, X } from 'lucide-react'
 import type { Row } from '../../../shared/contracts'
 
@@ -29,6 +29,8 @@ export function Field({
   step = '0.01',
   placeholder,
   uppercase = true,
+  onQuickAdd,
+  quickAddLabel,
 }: {
   label: string
   value: any
@@ -39,7 +41,10 @@ export function Field({
   step?: string
   placeholder?: string
   uppercase?: boolean
+  onQuickAdd?: () => void
+  quickAddLabel?: string
 }) {
+  const selectId = useId()
   const shouldUppercase = uppercase && (type === 'text' || type === 'textarea') && !options
   const handleTextChange = (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     const el = e.target
@@ -53,6 +58,55 @@ export function Field({
       }
     }
     onChange(next)
+  }
+
+  if (options && onQuickAdd) {
+    return (
+      <div className="field">
+        <div className="field-label-row">
+          <label htmlFor={selectId}>
+            {label}
+            {required ? ' *' : ''}
+          </label>
+          <button
+            type="button"
+            className="field-quick-add"
+            title={`Add new ${quickAddLabel ?? label.toLowerCase()} (Ctrl+A / Cmd+A)`}
+            onClick={onQuickAdd}
+          >
+            <Plus size={12} />
+            {quickAddLabel ?? 'New'} (Ctrl+A / ⌘A)
+          </button>
+        </div>
+        <select
+          id={selectId}
+          aria-label={label}
+          name={label.toLowerCase().replace(/[^a-z0-9]+/g, '_')}
+          value={value ?? ''}
+          onChange={(e) => onChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (
+              (e.metaKey || e.ctrlKey) &&
+              !e.shiftKey &&
+              !e.altKey &&
+              e.key.toLowerCase() === 'a'
+            ) {
+              e.preventDefault()
+              e.stopPropagation()
+              onQuickAdd()
+            }
+          }}
+          required={required}
+        >
+          <option value="">Select…</option>
+          {options.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+      </div>
+    )
   }
 
   return (

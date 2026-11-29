@@ -27,11 +27,11 @@ import {
   isTrustedCertificateUrl,
   isTrustedExternalUrl,
 } from './services/updater'
-import { commands, type Command } from '../shared/contracts'
+import { commands, invoicePrintPayload, type Command } from '../shared/contracts'
 import { z } from 'zod'
 import ExcelJS from 'exceljs'
 import PDFDocument from 'pdfkit'
-import { writeReport, printHtml } from './services/reports'
+import { writeReport, printHtml, buildInvoiceHtml } from './services/reports'
 
 async function renderRecoveryPdfWindow(input: RecoveryPdfInput): Promise<Buffer> {
   const tmpHtml = join(app.getPath('temp'), `diamo-recovery-${randomUUID()}.html`)
@@ -350,6 +350,51 @@ app.whenReady().then(async () => {
       join(app.getAppPath(), 'resources/branding/icon.png'),
     )
     return chosen.filePath
+  })
+  handle('diamo:exportInvoice', async (input) => {
+    service.requireAuth()
+    const t = z
+      .object({
+        mode: z.enum(['print', 'pdf']),
+        title: z.string().min(1).max(250),
+        payload: invoicePrintPayload,
+      })
+      .parse(input)
+    const html = buildInvoiceHtml(t.payload)
+    const printing = new BrowserWindow({
+      show: false,
+      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+    })
+    try {
+      await printing.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html))
+      if (t.mode === 'print') {
+        await new Promise<void>((resolve, reject) =>
+          printing.webContents.print(
+            { silent: false, printBackground: true, landscape: false, pageSize: 'A4' },
+            (success, reason) => {
+              if (success || reason === 'cancelled') resolve()
+              else reject(Error(reason))
+            },
+          ),
+        )
+        return 'Print dialog completed'
+      }
+      const chosen = await dialog.showSaveDialog(win, {
+        defaultPath: t.title.replace(/[^a-zA-Z0-9 -]/g, '').slice(0, 100) + '.pdf',
+        filters: [{ name: 'PDF', extensions: ['pdf'] }],
+      })
+      if (chosen.canceled || !chosen.filePath) return ''
+      const pdfBytes = await printing.webContents.printToPDF({
+        pageSize: 'A4',
+        landscape: false,
+        preferCSSPageSize: true,
+        printBackground: true,
+      })
+      writeFileSync(chosen.filePath, pdfBytes)
+      return chosen.filePath
+    } finally {
+      if (!printing.isDestroyed()) printing.destroy()
+    }
   })
 
   if (process.env.ELECTRON_RENDERER_URL) await win.loadURL(process.env.ELECTRON_RENDERER_URL)

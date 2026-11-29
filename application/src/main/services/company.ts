@@ -1631,6 +1631,10 @@ export class CompanyService {
               "INSERT OR REPLACE INTO company_settings VALUES('default_credit_days',?)",
               String(t.creditDays),
             )
+            this.run(
+              "INSERT OR REPLACE INTO company_settings VALUES('invoice_terms',?)",
+              t.invoiceTerms ?? '',
+            )
             this.audit('settings', 1, 'save', before, t)
             return { saved: true }
           }

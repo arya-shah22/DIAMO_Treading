@@ -310,6 +310,7 @@ export const commands = {
     contact: upperOptionalText,
     hike: decimal,
     creditDays: z.number().int().min(0).max(36500),
+    invoiceTerms: optionalText,
   }),
   'opening.post': z.object({
     date,
@@ -384,6 +385,61 @@ export type UpdateInfo =
       message: string
       releaseUrl: string
     }
+export const invoicePrintPayload = z.object({
+  billTitle: z.string().min(1).max(120),
+  statusLabel: z.string().max(60).default('POSTED'),
+  companyName: z.string().max(250).default('DIAMO'),
+  companyAddress: z.string().max(1000).default(''),
+  companyContact: z.string().max(500).default(''),
+  companyLogoDataUrl: z
+    .string()
+    .max(3000000)
+    .refine(
+      (s) => s === '' || /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(s),
+      'Invalid logo data URL',
+    )
+    .default(''),
+  partyHeading: z.string().max(60).default('Party'),
+  partyName: z.string().max(250).default('—'),
+  partyDetails: z.array(z.string().max(300)).max(12).default([]),
+  metaRows: z
+    .array(z.object({ label: z.string().max(80), value: z.string().max(200) }))
+    .max(16),
+  columns: z
+    .array(
+      z.object({
+        label: z.string().max(80),
+        align: z.enum(['left', 'right']).default('left'),
+      }),
+    )
+    .min(1)
+    .max(10),
+  lineRows: z
+    .array(
+      z.array(
+        z.object({
+          main: z.string().max(300),
+          sub: z.string().max(200).optional(),
+        }),
+      ),
+    )
+    .max(500),
+  summaryRows: z
+    .array(
+      z.object({
+        label: z.string().max(160),
+        main: z.string().max(200),
+        sub: z.string().max(200).optional(),
+        emphasis: z.boolean().optional(),
+      }),
+    )
+    .max(20),
+  amountInWords: z.string().max(500).default(''),
+  remarks: z.string().max(1000).default(''),
+  bankLine: z.string().max(500).default(''),
+  termsText: z.string().max(3000).default(''),
+})
+export type InvoicePrintPayload = z.infer<typeof invoicePrintPayload>
 export interface Api {
   command<C extends Command>(
     name: C,
@@ -397,6 +453,7 @@ export interface Api {
     title: string,
     rows: Row[],
   ): Promise<Result<string>>
+  exportInvoice(mode: 'print' | 'pdf', title: string, payload: InvoicePrintPayload): Promise<Result<string>>
   logo(companyId: string): Promise<Result<string>>
   saveRecoveryPdf(): Promise<Result<string>>
   systemInfo(): Promise<Result<SystemInfo>>

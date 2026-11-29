@@ -187,10 +187,10 @@ test('offline desktop UI side drawers, full transaction workflows, confirmations
     await page.getByRole('button', { name: 'Confirm & post', exact: true }).click()
     await expect(page.locator('.drawer')).toHaveCount(0)
 
-    await page.getByRole('button', { name: 'Cancel', exact: true }).first().click()
+    await page.getByRole('button', { name: 'Delete', exact: true }).first().click()
     await expect(page.locator('.confirm-dialog')).toBeVisible()
-    await page.getByLabel('Reason for cancellation').fill('Test cancellation flow')
-    await page.getByRole('button', { name: 'Cancel document', exact: true }).click()
+    await page.getByLabel('Reason for deletion').fill('Test cancellation flow')
+    await page.getByRole('button', { name: 'Delete', exact: true }).last().click()
     await expect(page.locator('.confirm-dialog')).toHaveCount(0)
     await expect(page.locator('.status.cancelled')).toBeVisible()
 
@@ -443,6 +443,152 @@ test('offline desktop UI side drawers, full transaction workflows, confirmations
 
     await page.getByRole('button', { name: 'Sale', exact: true }).click()
     await expect(page.locator('main table .status.paid')).toHaveCount(2)
+
+    // 9c. Quick-Add Master (Ctrl+A / Cmd+A) in Purchase (Supplier & Quality), Sale (Customer & Broker),
+    // and ensure Sale Quality & text inputs preserve normal behavior
+    const shortcutKey = process.platform === 'darwin' ? 'Meta+a' : 'Control+a'
+    await page.getByRole('button', { name: 'Purchase', exact: true }).click()
+    await page.getByRole('button', { name: 'Add purchase', exact: true }).click()
+    await page.getByLabel('Invoice date').fill('2026-11-15')
+    await page.getByLabel('Slip no.').fill('QA-SLIP-1')
+    // Text input Cmd+A / Ctrl+A must NOT open Quick-Add popup
+    await page.getByLabel('Slip no.').press(shortcutKey)
+    await expect(page.locator('.quick-add-dialog')).toHaveCount(0)
+
+    // Quick-Add Supplier via shortcut on Supplier dropdown -> preserves Slip no. & auto-selects
+    await page.getByLabel('Supplier').focus()
+    await page.getByLabel('Supplier').press(shortcutKey)
+    await expect(page.locator('.quick-add-dialog')).toBeVisible()
+    await expect(page.locator('.quick-add-dialog')).toContainText('Quick add supplier')
+    await page.locator('.quick-add-dialog').getByLabel('Party name').fill('QUICK SUPPLIER')
+    await page.locator('.quick-add-dialog').getByLabel('Credit days').fill('15')
+    await page.locator('.quick-add-dialog').getByRole('button', { name: 'Save & select party' }).click()
+    await expect(page.locator('.quick-add-dialog')).toHaveCount(0)
+    await expect(page.getByLabel('Slip no.')).toHaveValue('QA-SLIP-1')
+    await expect(page.getByLabel('Due days')).toHaveValue('15')
+    await expect(page.locator('.drawer select[name="supplier"] option:checked')).toHaveText('QUICK SUPPLIER')
+
+    // Quick-Add Quality (Individual Stone) during Purchase -> auto-selects & generates Sr.
+    await page.getByLabel('Quality').focus()
+    await page.getByLabel('Quality').press(shortcutKey)
+    await expect(page.locator('.quick-add-dialog')).toBeVisible()
+    await expect(page.locator('.quick-add-dialog')).toContainText('Quick add diamond quality')
+    await page.locator('.quick-add-dialog').getByLabel('Quality name').fill('QUICK CERT')
+    await page.locator('.quick-add-dialog').getByLabel('Inventory type').selectOption('individual')
+    await page.locator('.quick-add-dialog').getByRole('button', { name: 'Save & select quality' }).click()
+    await expect(page.locator('.quick-add-dialog')).toHaveCount(0)
+    await expect(page.locator('.drawer select[name="quality"] option:checked')).toHaveText('QUICK CERT')
+    await expect(page.getByLabel('Sr.')).toHaveValue(/-0001$/)
+    await page.getByRole('button', { name: 'Close drawer' }).click()
+
+    // Quick-Add Customer & Broker in Sale, and confirm Sale Quality does NOT trigger Quick-Add
+    await page.getByRole('button', { name: 'Sale', exact: true }).click()
+    await page.getByRole('button', { name: 'Add sale', exact: true }).click()
+    await page.getByLabel('Quality').focus()
+    await page.getByLabel('Quality').press(shortcutKey)
+    await expect(page.locator('.quick-add-dialog')).toHaveCount(0)
+
+    await page.getByLabel('Customer').focus()
+    await page.getByLabel('Customer').press(shortcutKey)
+    await expect(page.locator('.quick-add-dialog')).toContainText('Quick add customer')
+    await page.locator('.quick-add-dialog').getByLabel('Party name').fill('QUICK CUSTOMER')
+    await page.locator('.quick-add-dialog').getByRole('button', { name: 'Save & select party' }).click()
+    await expect(page.locator('.drawer select[name="customer"] option:checked')).toHaveText('QUICK CUSTOMER')
+
+    await page
+      .locator('.form-section', { hasText: 'Brokerage' })
+      .getByRole('button', { name: 'Add row', exact: true })
+      .click()
+    await page.getByLabel('Broker', { exact: true }).focus()
+    await page.getByLabel('Broker', { exact: true }).press(shortcutKey)
+    await expect(page.locator('.quick-add-dialog')).toContainText('Quick add broker')
+    await page.locator('.quick-add-dialog').getByLabel('Party name').fill('QUICK BROKER')
+    await page.locator('.quick-add-dialog').getByRole('button', { name: 'Save & select party' }).click()
+    await expect(page.locator('.drawer select[name="broker"] option:checked')).toHaveText('QUICK BROKER')
+    await page.getByRole('button', { name: 'Close drawer' }).click()
+
+    // Confirm all 4 shortcut-created entries were added to Masters
+    await page.getByRole('button', { name: 'Parties Master', exact: true }).click()
+    await expect(page.locator('main table').getByText('QUICK SUPPLIER', { exact: true })).toBeVisible()
+    await expect(page.locator('main table').getByText('QUICK CUSTOMER', { exact: true })).toBeVisible()
+    await expect(page.locator('main table').getByText('QUICK BROKER', { exact: true })).toBeVisible()
+    await page.getByRole('button', { name: 'Quality Master', exact: true }).click()
+    await expect(page.locator('main table').getByText('QUICK CERT', { exact: true })).toBeVisible()
+
+    // 9d. Verify 4 actions (Print, View, Edit, Delete) across lists + 5-section Print Preview & Settings Terms
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    await page.getByRole('button', { name: 'Edit company settings', exact: true }).click()
+    await page
+      .getByLabel('Terms & conditions (printed invoices)')
+      .fill('1. Strictly certified diamonds only.\n2. Subject to Surat jurisdiction.')
+    await page.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(page.locator('.drawer')).toHaveCount(0)
+
+    for (const navName of ['Purchase', 'Sale', 'Payments', 'Loans']) {
+      await page.getByRole('button', { name: navName, exact: true }).click()
+      const firstRowActions = page.locator('main table tbody tr').first().locator('.row-actions')
+      await expect(firstRowActions.getByRole('button', { name: 'Print', exact: true })).toBeVisible()
+      await expect(firstRowActions.getByRole('button', { name: 'View', exact: true })).toBeVisible()
+    }
+
+    await page.getByRole('button', { name: 'Sale', exact: true }).click()
+    await page
+      .locator('main table tbody tr')
+      .first()
+      .locator('.row-actions')
+      .getByRole('button', { name: 'Print', exact: true })
+      .click()
+    const printDlg = page.locator('.print-preview-dialog')
+    await expect(printDlg).toBeVisible()
+    await expect(printDlg.locator('.a4-badge')).toContainText('A4')
+    const sheetBox = await printDlg.locator('.invoice-sheet').boundingBox()
+    expect(sheetBox).toBeTruthy()
+    expect(sheetBox!.width).toBeGreaterThan(780)
+    expect(sheetBox!.width).toBeLessThan(810)
+    expect(sheetBox!.height).toBeGreaterThan(1100)
+    await expect(printDlg.locator('.inv-sec-1')).toContainText('SALE INVOICE')
+    await expect(printDlg.locator('.inv-sec-2')).toContainText('TEST CUSTOMER')
+    await expect(printDlg.locator('.inv-sec-3 thead')).toContainText('Sr.')
+    await expect(printDlg.locator('.inv-sec-3 thead')).toContainText('Product Category')
+    await expect(printDlg.locator('.inv-sec-3 thead')).toContainText('Carats')
+    await expect(printDlg.locator('.inv-sec-3 thead')).toContainText('Price / ct')
+    await expect(printDlg.locator('.inv-sec-3 thead')).toContainText('Total Price')
+    await expect(printDlg.locator('.inv-sec-3 thead')).toContainText('Less %')
+    await expect(printDlg.locator('.inv-sec-3 thead')).toContainText('Total Price After Less')
+    const tableFit = await printDlg.locator('.inv-sec-3').evaluate((el) => ({
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+      height: el.getBoundingClientRect().height,
+    }))
+    expect(tableFit.scrollWidth).toBeLessThanOrEqual(tableFit.clientWidth)
+    expect(tableFit.height).toBeLessThan(180)
+    await expect(printDlg.locator('.inv-sec-4')).toContainText('Final Invoice Total')
+    await expect(printDlg.locator('.inv-sec-5')).toContainText('Strictly certified diamonds only.')
+    await expect(printDlg.locator('.inv-signs')).toHaveCount(0)
+    await expect(printDlg.getByText(/Authorized Signatory/)).toHaveCount(0)
+    const layoutMetrics = await printDlg.locator('.invoice-frame').evaluate((frame) => {
+      const s1 = frame.querySelector('.inv-sec-1')!.getBoundingClientRect()
+      const s2 = frame.querySelector('.inv-sec-2')!.getBoundingClientRect()
+      const s3 = frame.querySelector('.inv-sec-3')!.getBoundingClientRect()
+      const s4 = frame.querySelector('.inv-sec-4')!.getBoundingClientRect()
+      const s5 = frame.querySelector('.inv-sec-5')!.getBoundingClientRect()
+      const f = frame.getBoundingClientRect()
+      return {
+        gap1to2: Math.round(s2.top - s1.bottom),
+        gap2to3: Math.round(s3.top - s2.bottom),
+        gap3to4: Math.round(s4.top - s3.bottom),
+        sec5BottomDelta: Math.abs(f.bottom - s5.bottom),
+      }
+    })
+    expect(layoutMetrics.gap1to2).toBeGreaterThanOrEqual(8)
+    expect(layoutMetrics.gap1to2).toBeLessThanOrEqual(14)
+    expect(layoutMetrics.gap2to3).toBeGreaterThanOrEqual(8)
+    expect(layoutMetrics.gap2to3).toBeLessThanOrEqual(14)
+    expect(layoutMetrics.gap3to4).toBeGreaterThanOrEqual(8)
+    expect(layoutMetrics.gap3to4).toBeLessThanOrEqual(14)
+    expect(layoutMetrics.sec5BottomDelta).toBeLessThan(4)
+    await printDlg.getByRole('button', { name: 'Close' }).click()
+    await expect(printDlg).toHaveCount(0)
 
     // 10. Verify date filters and all 18 destinations cleanly
     await page.getByRole('button', { name: 'This FY', exact: true }).click()
