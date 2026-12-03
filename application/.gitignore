@@ -11,6 +11,7 @@ playwright-report/
 .env.*
 !.env.example
 backups/
+.diamo-license*
 *.p12
 *.pfx
 *.pem

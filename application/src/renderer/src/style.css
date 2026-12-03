@@ -184,6 +184,7 @@ select option::checkmark {
 }
 
 @media (prefers-reduced-motion: reduce) {
+
   select,
   select::picker-icon,
   select::picker(select),
@@ -258,33 +259,163 @@ small {
   min-width: 0;
 }
 
-.field > span,
+.field>span,
+.field>label,
 .field-label-row label {
   font-size: 12px;
   font-weight: 600;
   color: #4c596d;
 }
 
-.field-label-row {
+.field-label-row label {
+  white-space: nowrap;
+}
+
+.phone-input-group {
+  display: grid;
+  grid-template-columns: 118px minmax(0, 1fr);
+  gap: 8px;
+  align-items: stretch;
+}
+
+.field select.phone-code-select,
+.field button.phone-code-btn {
+  width: 118px;
+  min-height: 40px;
+  text-overflow: ellipsis;
+}
+
+.field button.phone-code-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 10px;
+  border: 1px solid #d5dce6;
+  border-radius: 10px;
+  background: #fff;
+  color: #162033;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.field button.phone-code-btn:focus-visible {
+  outline: 2px solid #d4b15d;
+  border-color: #b39244;
+}
+
+.phone-code-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.phone-code-popover {
+  position: fixed;
+  z-index: 320;
+  width: 296px;
+  background: #fff;
+  border: 1px solid #d7dee9;
+  border-radius: 10px;
+  box-shadow: 0 14px 34px rgba(15, 23, 42, 0.18);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.phone-code-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  padding: 0 8px;
+  background: #f8fafc;
+  color: #64748b;
+}
+
+.phone-code-search input {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  min-height: 32px;
+  padding: 4px 0;
+  font-size: 12.5px;
+  box-shadow: none;
+  outline: none;
+}
+
+.phone-code-list {
+  max-height: 230px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.phone-code-option {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  width: 100%;
+  border: 0;
+  border-radius: 7px;
+  padding: 7px 9px;
+  font-size: 12.5px;
+  text-align: left;
+  background: transparent;
+  color: #162033;
+  cursor: pointer;
+}
+
+.phone-code-option:hover {
+  background: #f1f5f9;
+}
+
+.phone-code-option.active {
+  background: #fbf6ea;
+  color: #7b5d16;
+  font-weight: 600;
+}
+
+.phone-code-empty {
+  padding: 12px 8px;
+  font-size: 12px;
+  color: #64748b;
+  text-align: center;
+}
+
+.field .phone-input-group input {
+  width: 100%;
+  min-width: 0;
+}
+
+.field-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 18px;
 }
 
 .field-quick-add {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 2px 7px;
-  font-size: 11px;
+  padding: 1px 6px;
+  font-size: 10px;
+  line-height: 1.35;
   font-weight: 600;
-  border-radius: 6px;
+  border-radius: 5px;
   border: 1px solid #d4b15d;
   background: #fbf6ea;
   color: #7b5d16;
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .field-quick-add:hover {
@@ -343,7 +474,7 @@ small {
   font-size: 25px;
 }
 
-.login-card > p {
+.login-card>p {
   margin: 8px 0 25px;
   color: #64748b;
 }
@@ -482,7 +613,7 @@ small {
   padding: 10px 13px;
 }
 
-.sidebar-bottom > small {
+.sidebar-bottom>small {
   display: block;
   margin: 8px 14px 4px;
   font-size: 9px;
@@ -654,7 +785,7 @@ small {
   box-shadow: 0 2px 3px #1f345503;
 }
 
-.metric > div {
+.metric>div {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -756,7 +887,7 @@ small {
   margin-bottom: 19px;
 }
 
-.overview > button {
+.overview>button {
   font-size: 11px;
 }
 
@@ -765,7 +896,7 @@ small {
   background: linear-gradient(130deg, #fff, #f7faf9);
 }
 
-.health > svg {
+.health>svg {
   color: #569c7e;
   margin-bottom: 15px;
 }
@@ -776,7 +907,7 @@ small {
   margin: 13px 0;
 }
 
-.health > strong {
+.health>strong {
   font-size: 24px;
 }
 
@@ -888,7 +1019,7 @@ th {
   color: #7d8a9d;
   font-size: 10px;
   font-weight: 600;
-  padding: 13px 17px;
+  padding: 12px 12px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -901,7 +1032,7 @@ th button {
 }
 
 td {
-  padding: 15px 17px;
+  padding: 13px 12px;
   border-bottom: 1px solid #edf0f5;
   font-size: 11px;
   color: #43516a;
@@ -917,12 +1048,50 @@ tbody tr:hover {
 
 .row-actions {
   display: flex;
-  gap: 6px;
+  align-items: center;
+  gap: 4px;
 }
 
 .row-actions button {
-  font-size: 10px;
-  padding: 5px 8px;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  color: #334155;
+  flex-shrink: 0;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease;
+}
+
+.row-actions button:hover {
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+  color: #0f172a;
+}
+
+.row-actions button.danger-text {
+  color: #bd4a4a;
+}
+
+.row-actions button.danger-text:hover {
+  background: #fef2f2;
+  border-color: #fecaca;
+  color: #991b1b;
+}
+
+.row-actions button.whatsapp-icon-btn {
+  color: #15803d;
+}
+
+.row-actions button.whatsapp-icon-btn:hover {
+  background: #ecfdf5;
+  border-color: #86efac;
+  color: #166534;
 }
 
 .table-footer {
@@ -1191,7 +1360,13 @@ tbody tr:hover {
   min-width: 110px;
 }
 
-.entry-row .field span {
+.entry-row .field:has(.field-quick-add) {
+  flex: 1.35;
+  min-width: 155px;
+}
+
+.entry-row .field span,
+.entry-row .field .field-label-row label {
   font-size: 10px;
 }
 
@@ -1314,7 +1489,7 @@ tbody tr:hover {
   margin-bottom: 20px;
 }
 
-.settings-card > p {
+.settings-card>p {
   color: #78859a;
   margin: 13px 0 20px;
   max-width: 750px;
@@ -1375,8 +1550,8 @@ tbody tr:hover {
   margin-bottom: 15px;
 }
 
-.company-card > svg,
-.company-card-head > svg {
+.company-card>svg,
+.company-card-head>svg {
   color: #b5964b;
 }
 
@@ -1429,10 +1604,10 @@ tbody tr:hover {
   padding: 15px;
 }
 
-.collapsed .sidebar-brand > div,
+.collapsed .sidebar-brand>div,
 .collapsed .sidebar button span,
 .collapsed .nav-group,
-.collapsed .sidebar-bottom > small {
+.collapsed .sidebar-bottom>small {
   display: none;
 }
 
@@ -2137,7 +2312,7 @@ dialog.update-dialog::backdrop {
   justify-content: flex-end;
 }
 
-.invalid-cell > span {
+.invalid-cell>span {
   color: #b91c1c;
   font-weight: 600;
   font-size: 11.5px;
@@ -2158,7 +2333,7 @@ dialog.update-dialog::backdrop {
   gap: 10px;
 }
 
-.alloc-summary > div {
+.alloc-summary>div {
   background: #fff;
   border: 1px solid #e2e8f0;
   border-radius: 9px;
@@ -2216,7 +2391,7 @@ dialog.update-dialog::backdrop {
 }
 
 .quick-add-dialog {
-  width: min(560px, 100%);
+  width: min(640px, 100%);
   max-height: 90vh;
   overflow-y: auto;
 }
@@ -2249,6 +2424,69 @@ dialog.update-dialog::backdrop {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.whatsapp-phone-dialog {
+  width: min(500px, 100%);
+}
+
+.whatsapp-icon-badge {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #ecfdf5;
+  color: #15803d;
+  border: 1px solid #a7f3d0;
+}
+
+.whatsapp-check {
+  margin-top: 12px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  border: 1px solid #d1fae5;
+  background: #f0fdf4;
+  color: #14532d;
+  font-weight: 600;
+}
+
+.whatsapp-check-icon {
+  color: #16a34a;
+  flex-shrink: 0;
+}
+
+.whatsapp-review-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 6px 10px;
+  border-radius: 7px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #166534;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.whatsapp-btn,
+.whatsapp-submit-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.whatsapp-btn {
+  border-color: #86efac;
+  background: #f0fdf4;
+  color: #166534;
+}
+
+.whatsapp-btn:hover {
+  background: #dcfce7;
+  border-color: #4ade80;
 }
 
 .print-preview-overlay {
@@ -2570,10 +2808,11 @@ dialog.update-dialog::backdrop {
 }
 
 @media print {
+
   .sidebar,
   .topbar,
   .date-bar,
-  .page-heading > button,
+  .page-heading>button,
   .table-toolbar,
   .row-actions,
   .app-footer {
@@ -2601,4 +2840,166 @@ dialog.update-dialog::backdrop {
   body {
     background: white;
   }
+}
+
+/* Software Validity & Licensing UI */
+.banner.warning {
+  background: #fff7e6;
+  color: #8a5a00;
+  border: 1px solid #f2d28b;
+  font-weight: 500;
+}
+
+.validity-setup-card,
+.validity-lock-card {
+  width: 440px;
+}
+
+.validity-lock-icon {
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+  background: #fff0ef;
+  color: #a7433b;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 14px;
+}
+
+.lock-notice {
+  margin: 12px 0 16px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.validity-lock-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  margin-bottom: 14px;
+  font-size: 12px;
+}
+
+.lock-subtext {
+  font-size: 12px;
+  line-height: 1.55;
+  margin-bottom: 0;
+}
+
+.mode-toggle {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.mode-toggle button {
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: #f8fafc;
+  color: #475569;
+  font-size: 12.5px;
+}
+
+.mode-toggle button.active {
+  background: #fbf6ea;
+  border-color: var(--gold);
+  color: #7b5d16;
+  box-shadow: 0 0 0 2px #b8902e20;
+}
+
+.validity-days-wrap {
+  margin-bottom: 12px;
+}
+
+.validity-preview {
+  margin-top: 8px;
+  padding: 9px 11px;
+  border-radius: 7px;
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  color: #475569;
+  line-height: 1.45;
+}
+
+.validity-permanent-note {
+  margin-bottom: 14px;
+  line-height: 1.5;
+}
+
+.password-field .field {
+  margin: 0;
+}
+
+.login-card .password-field {
+  margin: 18px 0;
+}
+
+.validity-overlay {
+  z-index: 260;
+}
+
+.validity-header-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.validity-header-row p {
+  color: #78859a;
+  font-size: 12px;
+  margin-top: 6px;
+}
+
+.validity-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.validity-badge.active {
+  background: #eaf5ef;
+  color: #2f6b4e;
+  border: 1px solid #cbe6d7;
+}
+
+.validity-badge.warning {
+  background: #fff7e6;
+  color: #8a5a00;
+  border: 1px solid #f2d28b;
+}
+
+.validity-badge.permanent {
+  background: #fbf6ea;
+  color: #7b5d16;
+  border: 1px solid #dfc98f;
+}
+
+.validity-readonly-note {
+  margin-top: 8px;
+  font-size: 12px;
+}
+
+.validity-inline-box {
+  margin-top: 18px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
+}
+
+.validity-inline-box h3 {
+  margin-bottom: 12px;
 }

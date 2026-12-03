@@ -6,6 +6,7 @@ import {
   findPlatformAsset,
   isTrustedCertificateUrl,
   isTrustedExternalUrl,
+  isTrustedWhatsAppUrl,
   parseSemver,
   type FetchJsonFn,
 } from '../src/main/services/updater'
@@ -198,5 +199,12 @@ describe('Software updater unit & security checks', () => {
     expect(isTrustedCertificateUrl('https://www.gia.gov/report-check?reportno=98765')).toBe(true)
     expect(isTrustedCertificateUrl('http://www.igi.org/Verify-Your-Report/?r=123')).toBe(false)
     expect(isTrustedCertificateUrl('https://evil.example.com/?r=123')).toBe(false)
+
+    expect(isTrustedWhatsAppUrl('whatsapp://send?phone=919876543210&text=Hi')).toBe(true)
+    expect(isTrustedWhatsAppUrl('https://wa.me/919876543210?text=Hi')).toBe(true)
+    expect(isTrustedWhatsAppUrl('http://wa.me/919876543210')).toBe(false)
+    expect(isTrustedWhatsAppUrl('whatsapp://send?phone=123')).toBe(false)
+    expect(isTrustedWhatsAppUrl('https://wa.me/evil/path')).toBe(false)
+    expect(isTrustedWhatsAppUrl('whatsapp://other?phone=919876543210')).toBe(false)
   })
 })

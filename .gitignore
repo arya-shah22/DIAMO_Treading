@@ -21,6 +21,7 @@ playwright-report/
 backups/
 .diamo-device
 .diamo-recovery-*.pdf
+.diamo-license*
 
 # Environment, signing & secrets
 .env

@@ -74,6 +74,37 @@ const brokerage = z.object({
   mode: z.enum(['fixed', 'percent']),
   value: decimal,
 })
+export const saleExpense = z
+  .object({
+    description: upperText,
+    amount: amount.refine((v) => v > 0),
+    clientEffect: z.enum(['add', 'reduce', 'none']),
+    paidMode: z.enum(['none', 'separate']).default('none'),
+    accountId: id.nullable().default(null),
+  })
+  .superRefine((v, ctx) => {
+    if (v.clientEffect === 'none' && v.paidMode !== 'separate') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Seller-borne sale expenses must select a Cash or Bank account',
+        path: ['paidMode'],
+      })
+    }
+    if (v.clientEffect === 'reduce' && v.paidMode === 'separate') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Client-deducted expenses cannot also record a separate Cash/Bank payout',
+        path: ['paidMode'],
+      })
+    }
+    if (v.paidMode === 'separate' && !v.accountId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Select a Cash or Bank account for separately paid sale expenses',
+        path: ['accountId'],
+      })
+    }
+  })
 export const trade = z.object({
   date,
   partyId: id,
@@ -91,6 +122,7 @@ export const trade = z.object({
       }),
     )
     .default([]),
+  saleExpenses: z.array(saleExpense).default([]),
   brokerages: z.array(brokerage).default([]),
   adjustments: z
     .array(z.object({ description: upperText, amount: z.number().int().min(-1e13).max(1e13) }))
@@ -179,7 +211,44 @@ export const journal = z.object({
     .max(200),
   confirmNegative: z.boolean().default(false),
 })
+export const validityActivate = z
+  .object({
+    password: z.string().min(1, 'Enter the developer password').max(200),
+    mode: z.enum(['trial', 'permanent']),
+    days: z.number().int().min(1, 'Enter at least 1 day').max(3650, 'Maximum 3650 days per entry').optional(),
+  })
+  .superRefine((v, ctx) => {
+    if (v.mode === 'trial' && (typeof v.days !== 'number' || !Number.isInteger(v.days))) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Enter number of days for trial validity',
+        path: ['days'],
+      })
+    }
+  })
+export const validityVerifyDeveloper = z.object({
+  password: z.string().min(1, 'Enter the developer password').max(200),
+})
+export const validityExtend = z
+  .object({
+    unlockToken: z.string().min(16).max(200),
+    mode: z.enum(['trial', 'permanent']),
+    days: z.number().int().min(1, 'Enter at least 1 day').max(3650, 'Maximum 3650 days per entry').optional(),
+  })
+  .superRefine((v, ctx) => {
+    if (v.mode === 'trial' && (typeof v.days !== 'number' || !Number.isInteger(v.days))) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Enter number of days for trial extension',
+        path: ['days'],
+      })
+    }
+  })
 export const commands = {
+  'validity.status': z.object({}),
+  'validity.activate': validityActivate,
+  'validity.verifyDeveloper': validityVerifyDeveloper,
+  'validity.extend': validityExtend,
   'auth.login': z.object({ email: text, password: z.string().min(1).max(200) }),
   'auth.logout': z.object({}),
   'auth.recoveryStatus': z.object({}),
@@ -351,6 +420,7 @@ export const commands = {
 } as const
 export type Command = keyof typeof commands
 export type Input<C extends Command> = z.input<(typeof commands)[C]>
+export type SaleExpense = z.infer<typeof saleExpense>
 export type Trade = z.infer<typeof trade>
 export type Payment = z.infer<typeof payment>
 export type Loan = z.infer<typeof loan>
@@ -358,6 +428,29 @@ export type Journal = z.infer<typeof journal>
 export type Row = Record<string, any>
 export type Result<T> = { ok: true; data: T } | { ok: false; error: string; code?: string }
 export type Query = { from: string; to: string; partyId?: number }
+export type ValidityStateKind =
+  | 'uninitialized'
+  | 'active'
+  | 'expiring_soon'
+  | 'expired'
+  | 'clock_tampered'
+  | 'device_mismatch'
+  | 'corrupted'
+  | 'permanent'
+export interface SoftwareValidityInfo {
+  status: ValidityStateKind
+  locked: boolean
+  permanent: boolean
+  currentDate: string
+  startDate: string | null
+  endDate: string | null
+  daysRemaining: number | null
+  shortcutEnabled: boolean
+  lockReason: string | null
+  warningMessage: string | null
+  cooldownSeconds: number
+  platform: string
+}
 export interface SystemInfo {
   version: string
   platform: string
@@ -440,6 +533,20 @@ export const invoicePrintPayload = z.object({
   termsText: z.string().max(3000).default(''),
 })
 export type InvoicePrintPayload = z.infer<typeof invoicePrintPayload>
+export const shareWhatsAppPayload = z.object({
+  companyId: z.string().uuid().optional(),
+  title: z.string().min(1).max(250),
+  phoneDigits: z
+    .string()
+    .regex(/^\d{7,15}$/, 'Enter a valid WhatsApp phone number with country code'),
+  message: z.string().min(1).max(3500),
+  payload: invoicePrintPayload,
+})
+export type ShareWhatsAppPayload = z.infer<typeof shareWhatsAppPayload>
+export interface ShareWhatsAppResult {
+  pdfPath: string
+  channel: 'desktop' | 'web' | 'test'
+}
 export interface Api {
   command<C extends Command>(
     name: C,
@@ -454,6 +561,7 @@ export interface Api {
     rows: Row[],
   ): Promise<Result<string>>
   exportInvoice(mode: 'print' | 'pdf', title: string, payload: InvoicePrintPayload): Promise<Result<string>>
+  shareInvoiceWhatsApp(input: ShareWhatsAppPayload): Promise<Result<ShareWhatsAppResult>>
   logo(companyId: string): Promise<Result<string>>
   saveRecoveryPdf(): Promise<Result<string>>
   systemInfo(): Promise<Result<SystemInfo>>

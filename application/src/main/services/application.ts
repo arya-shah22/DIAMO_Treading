@@ -22,8 +22,13 @@ import {
   verifySecret,
 } from './crypto'
 import { MAX_PIN_ATTEMPTS, RecoveryService, type RecoveryOptions } from './recovery'
+import { SoftwareValidityService } from './validity'
 import { commands, date, type Command, type Query, type Row } from '../../shared/contracts'
 import { today } from '../../shared/math'
+
+export interface ApplicationOptions extends Partial<RecoveryOptions> {
+  nowProvider?: () => Date
+}
 
 export class ApplicationService {
   appDb: Db
@@ -32,16 +37,24 @@ export class ApplicationService {
   authenticated = false
   mustChange = false
   recovery: RecoveryService
+  validity: SoftwareValidityService
   pendingRecoveryKey?: string
   pendingRecoveryPdf?: Buffer
 
   constructor(
     public dataPath: string,
-    recoveryOptions: Partial<RecoveryOptions> = {},
+    options: ApplicationOptions = {},
   ) {
     this.recoverInterruptedRestore()
     mkdirSync(join(dataPath, 'companies'), { recursive: true })
+    const { nowProvider, ...recoveryOptions } = options
     this.recovery = new RecoveryService({ dataPath, ...recoveryOptions })
+    this.validity = new SoftwareValidityService({
+      dataPath,
+      safeStorage: recoveryOptions.safeStorage,
+      machineUuidProvider: recoveryOptions.machineUuidProvider,
+      nowProvider,
+    })
     this.appDb = openDatabase(join(dataPath, 'app.sqlite'), 'app')
     if (!this.appDb.prepare('SELECT id FROM users').get())
       this.appDb
@@ -53,7 +66,25 @@ export class ApplicationService {
       .prepare('SELECT id,name,is_default FROM companies ORDER BY is_default DESC, name ASC')
       .all()
   }
+  private clearSession() {
+    this.authenticated = false
+    this.mustChange = false
+    this.pendingRecoveryKey = undefined
+    this.pendingRecoveryPdf = undefined
+    this.company?.db.close()
+    this.company = undefined
+    this.companyId = undefined
+  }
+  requireActiveLicense() {
+    const info = this.validity.evaluate(true)
+    if (info.locked) {
+      this.clearSession()
+      throw Error(info.lockReason ?? 'Software validity has expired.')
+    }
+    return info
+  }
   requireAuth() {
+    this.requireActiveLicense()
     if (!this.authenticated) throw Error('Please sign in')
   }
   requireCompany(id?: string) {
@@ -74,6 +105,29 @@ export class ApplicationService {
   }
   async execute(name: Command, input: unknown, companyId?: string, operationKey?: string) {
     const t: any = commands[name].parse(input)
+    if (name === 'validity.status') {
+      const info = this.validity.evaluate(true)
+      if (info.locked) this.clearSession()
+      return info
+    }
+    if (name === 'validity.activate') {
+      return this.validity.activate({
+        password: t.password,
+        mode: t.mode,
+        days: t.days,
+      })
+    }
+    if (name === 'validity.verifyDeveloper') {
+      return this.validity.verifyDeveloper(t.password)
+    }
+    if (name === 'validity.extend') {
+      return this.validity.extend({
+        unlockToken: t.unlockToken,
+        mode: t.mode,
+        days: t.days,
+      })
+    }
+    this.requireActiveLicense()
     if (name === 'auth.recoveryStatus') {
       const u = this.appDb.prepare('SELECT recovery_hash FROM users WHERE id=1').get() as Row
       return this.recovery.status(u?.recovery_hash ?? null)
@@ -296,10 +350,19 @@ export class ApplicationService {
     return result
   }
   state(companyId?: string, query?: Query) {
+    const validity = this.validity.evaluate(true)
+    if (validity.locked) {
+      this.clearSession()
+      return {
+        authenticated: false,
+        validity,
+      }
+    }
     if (!this.authenticated) {
       const user = this.appDb.prepare('SELECT recovery_hash FROM users WHERE id=1').get() as Row
       return {
         authenticated: false,
+        validity,
         recoveryStatus: this.recovery.status(user?.recovery_hash ?? null),
       }
     }
@@ -316,6 +379,7 @@ export class ApplicationService {
           readFileSync(join(this.dataPath, 'assets', this.companyId + '.png')).toString('base64')
         : null
     return {
+      validity,
       companyLogo,
       username: user.email,
       recoveryPrompt: Boolean(this.pendingRecoveryKey),

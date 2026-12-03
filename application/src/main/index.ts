@@ -26,8 +26,16 @@ import {
   DEFAULT_REPO,
   isTrustedCertificateUrl,
   isTrustedExternalUrl,
+  isTrustedWhatsAppUrl,
 } from './services/updater'
-import { commands, invoicePrintPayload, type Command } from '../shared/contracts'
+import {
+  commands,
+  invoicePrintPayload,
+  shareWhatsAppPayload,
+  type Command,
+  type InvoicePrintPayload,
+} from '../shared/contracts'
+import { buildWhatsAppUrls } from '../shared/whatsapp'
 import { z } from 'zod'
 import ExcelJS from 'exceljs'
 import PDFDocument from 'pdfkit'
@@ -67,6 +75,34 @@ let queue: Promise<unknown> = Promise.resolve()
 let quitting = false
 const dataPath = process.env.DIAMO_TEST_DATA || join(app.getPath('appData'), 'DIAMO_TREADING')
 app.setPath('userData', dataPath)
+async function renderInvoicePdfBuffer(payload: InvoicePrintPayload): Promise<Buffer> {
+  const html = buildInvoiceHtml(payload)
+  const printing = new BrowserWindow({
+    show: false,
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+  })
+  try {
+    await printing.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html))
+    return await printing.webContents.printToPDF({
+      pageSize: 'A4',
+      landscape: false,
+      preferCSSPageSize: true,
+      printBackground: true,
+    })
+  } finally {
+    if (!printing.isDestroyed()) printing.destroy()
+  }
+}
+
+function sanitizePdfSegment(raw: string, fallback: string, maxLen = 80): string {
+  const clean = raw
+    .replace(/[^a-zA-Z0-9._-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, maxLen)
+  return clean || fallback
+}
+
 if (!app.requestSingleInstanceLock()) app.quit()
 function result<T>(f: () => T | Promise<T>) {
   return Promise.resolve()
@@ -86,8 +122,20 @@ function handle(channel: string, f: (input: any) => unknown) {
     return task
   })
 }
+function createNowProvider(): (() => Date) | undefined {
+  if (app.isPackaged) return undefined
+  const raw = process.env.DIAMO_TEST_NOW?.trim()
+  if (!raw) return undefined
+  const parsed = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? new Date(`${raw}T12:00:00`) : new Date(raw)
+  if (!Number.isFinite(parsed.getTime())) return undefined
+  const baseMs = parsed.getTime()
+  const bootRealMs = Date.now()
+  return () => new Date(baseMs + (Date.now() - bootRealMs))
+}
+
 async function scheduledBackup() {
-  if (!service.authenticated || service.mustChange) return
+  if (!service.authenticated || service.mustChange || service.validity.evaluate(true).locked)
+    return
   for (const job of service.appDb
     .prepare('SELECT * FROM backup_jobs WHERE enabled=1')
     .all() as any[]) {
@@ -117,6 +165,7 @@ app.whenReady().then(async () => {
     pdfRenderer: renderRecoveryPdfWindow,
     logoPath: join(app.getAppPath(), 'resources/branding/icon.png'),
     fontPath: join(app.getAppPath(), 'resources/fonts/Inter-Regular.ttf'),
+    nowProvider: createNowProvider(),
   })
   session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) =>
     callback(false),
@@ -360,14 +409,14 @@ app.whenReady().then(async () => {
         payload: invoicePrintPayload,
       })
       .parse(input)
-    const html = buildInvoiceHtml(t.payload)
-    const printing = new BrowserWindow({
-      show: false,
-      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
-    })
-    try {
-      await printing.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html))
-      if (t.mode === 'print') {
+    if (t.mode === 'print') {
+      const html = buildInvoiceHtml(t.payload)
+      const printing = new BrowserWindow({
+        show: false,
+        webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+      })
+      try {
+        await printing.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html))
         await new Promise<void>((resolve, reject) =>
           printing.webContents.print(
             { silent: false, printBackground: true, landscape: false, pageSize: 'A4' },
@@ -378,23 +427,51 @@ app.whenReady().then(async () => {
           ),
         )
         return 'Print dialog completed'
+      } finally {
+        if (!printing.isDestroyed()) printing.destroy()
       }
-      const chosen = await dialog.showSaveDialog(win, {
-        defaultPath: t.title.replace(/[^a-zA-Z0-9 -]/g, '').slice(0, 100) + '.pdf',
-        filters: [{ name: 'PDF', extensions: ['pdf'] }],
-      })
-      if (chosen.canceled || !chosen.filePath) return ''
-      const pdfBytes = await printing.webContents.printToPDF({
-        pageSize: 'A4',
-        landscape: false,
-        preferCSSPageSize: true,
-        printBackground: true,
-      })
-      writeFileSync(chosen.filePath, pdfBytes)
-      return chosen.filePath
-    } finally {
-      if (!printing.isDestroyed()) printing.destroy()
     }
+    const chosen = await dialog.showSaveDialog(win, {
+      defaultPath: t.title.replace(/[^a-zA-Z0-9 -]/g, '').slice(0, 100) + '.pdf',
+      filters: [{ name: 'PDF', extensions: ['pdf'] }],
+    })
+    if (chosen.canceled || !chosen.filePath) return ''
+    const pdfBytes = await renderInvoicePdfBuffer(t.payload)
+    writeFileSync(chosen.filePath, pdfBytes)
+    return chosen.filePath
+  })
+
+  handle('diamo:shareInvoiceWhatsApp', async (input) => {
+    service.requireAuth()
+    const t = shareWhatsAppPayload.parse(input)
+    if (t.companyId) service.requireCompany(t.companyId)
+    const companyFolder = sanitizePdfSegment(t.payload.companyName || 'DIAMO', 'DIAMO', 48)
+    const targetDir = join(dataPath, 'whatsapp-invoices', companyFolder)
+    mkdirSync(targetDir, { recursive: true })
+    const dateStamp = new Date().toISOString().slice(0, 10)
+    const fileStem = sanitizePdfSegment(t.title, 'Invoice', 72)
+    const pdfPath = join(targetDir, `${fileStem}-${dateStamp}-${randomUUID().slice(0, 6)}.pdf`)
+    const pdfBytes = await renderInvoicePdfBuffer(t.payload)
+    writeFileSync(pdfPath, pdfBytes, { mode: 0o600 })
+
+    const { desktopUrl, webUrl } = buildWhatsAppUrls(t.phoneDigits, t.message)
+    if (!isTrustedWhatsAppUrl(desktopUrl) || !isTrustedWhatsAppUrl(webUrl)) {
+      throw Error('Invalid WhatsApp destination URL')
+    }
+
+    if (process.env.DIAMO_SKIP_EXTERNAL_LAUNCH === '1') {
+      return { pdfPath, channel: 'test' as const }
+    }
+
+    shell.showItemInFolder(pdfPath)
+    let channel: 'desktop' | 'web' = 'desktop'
+    try {
+      await shell.openExternal(desktopUrl)
+    } catch {
+      channel = 'web'
+      await shell.openExternal(webUrl)
+    }
+    return { pdfPath, channel }
   })
 
   if (process.env.ELECTRON_RENDERER_URL) await win.loadURL(process.env.ELECTRON_RENDERER_URL)
@@ -414,7 +491,7 @@ app.on('before-quit', (event) => {
   event.preventDefault()
   quitting = true
   queue.then(async () => {
-    if (service.authenticated && !service.mustChange)
+    if (service.authenticated && !service.mustChange && !service.validity.evaluate(true).locked)
       for (const job of service.appDb
         .prepare('SELECT * FROM backup_jobs WHERE enabled=1 AND on_exit=1')
         .all() as any[])

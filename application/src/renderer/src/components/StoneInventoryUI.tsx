@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import Decimal from 'decimal.js'
 import { AlertTriangle, ChevronDown, ChevronRight, ExternalLink, Gem } from 'lucide-react'
 import type { Row } from '../../../shared/contracts'
@@ -509,7 +510,7 @@ export function SaleStoneLineEditor({
         <Field
           label="Carats (whole stone)"
           value={line.carats}
-          onChange={() => {}}
+          onChange={() => { }}
           type="number"
           required
         />
@@ -794,15 +795,26 @@ export function StoneAvailabilityChip({
   const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(null)
   const wrapRef = useRef<HTMLDivElement>(null)
   const btnRef = useRef<HTMLButtonElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+
+  const calcMenuPos = (rect: DOMRect) => {
+    const spaceBelow = window.innerHeight - rect.bottom
+    const top = spaceBelow < 130 ? Math.max(8, rect.top - 115) : rect.bottom + 4
+    const left = Math.min(Math.max(8, rect.left), Math.max(8, window.innerWidth - 190))
+    return { top, left }
+  }
 
   useEffect(() => {
     if (!menuPos) return
     const syncPos = () => {
       const rect = btnRef.current?.getBoundingClientRect()
-      if (rect) setMenuPos({ top: rect.bottom + 4, left: rect.left })
+      if (rect) setMenuPos(calcMenuPos(rect))
     }
     const onDocClick = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+      const target = e.target as Node
+      const inWrap = Boolean(wrapRef.current?.contains(target))
+      const inMenu = Boolean(menuRef.current?.contains(target))
+      if (!inWrap && !inMenu) {
         setMenuPos(null)
       }
     }
@@ -845,9 +857,7 @@ export function StoneAvailabilityChip({
               return
             }
             const rect = btnRef.current?.getBoundingClientRect()
-            if (rect) {
-              setMenuPos({ top: rect.bottom + 4, left: rect.left })
-            }
+            if (rect) setMenuPos(calcMenuPos(rect))
           }}
         >
           {label}
@@ -860,49 +870,52 @@ export function StoneAvailabilityChip({
           Unbilled
         </span>
       )}
-      {menuPos && (
-        <div
-          className="status-popover"
-          role="menu"
-          style={{ top: menuPos.top, left: menuPos.left }}
-        >
-          {status !== 'available' && (
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setMenuPos(null)
-                onChangeStatus(stone.id, 'available')
-              }}
-            >
-              Available
-            </button>
-          )}
-          {status !== 'hold' && (
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setMenuPos(null)
-                onChangeStatus(stone.id, 'hold')
-              }}
-            >
-              Hold
-            </button>
-          )}
-          <button
-            type="button"
-            role="menuitem"
-            className="sell-action"
-            onClick={() => {
-              setMenuPos(null)
-              onMarkSold(stone)
-            }}
+      {menuPos &&
+        createPortal(
+          <div
+            ref={menuRef}
+            className="status-popover"
+            role="menu"
+            style={{ top: menuPos.top, left: menuPos.left }}
           >
-            Sold (New Sale Invoice)
-          </button>
-        </div>
-      )}
+            {status !== 'available' && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenuPos(null)
+                  onChangeStatus(stone.id, 'available')
+                }}
+              >
+                Available
+              </button>
+            )}
+            {status !== 'hold' && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenuPos(null)
+                  onChangeStatus(stone.id, 'hold')
+                }}
+              >
+                Hold
+              </button>
+            )}
+            <button
+              type="button"
+              role="menuitem"
+              className="sell-action"
+              onClick={() => {
+                setMenuPos(null)
+                onMarkSold(stone)
+              }}
+            >
+              Sold (New Sale Invoice)
+            </button>
+          </div>,
+          document.body,
+        )}
     </div>
   )
 }

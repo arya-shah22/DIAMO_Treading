@@ -111,6 +111,25 @@ export function isTrustedCertificateUrl(urlString: unknown): boolean {
   )
 }
 
+/** Verify WhatsApp deep-link or wa.me URLs allowed via shell.openExternal. */
+export function isTrustedWhatsAppUrl(urlString: unknown): boolean {
+  if (typeof urlString !== 'string' || !urlString.trim()) return false
+  let parsed: URL
+  try {
+    parsed = new URL(urlString.trim())
+  } catch {
+    return false
+  }
+  const phone = parsed.searchParams.get('phone') ?? ''
+  if (parsed.protocol === 'whatsapp:') {
+    return parsed.hostname.toLowerCase() === 'send' && /^\d{7,15}$/.test(phone)
+  }
+  if (parsed.protocol === 'https:') {
+    return parsed.hostname.toLowerCase() === 'wa.me' && /^\/\d{7,15}$/.test(parsed.pathname)
+  }
+  return false
+}
+
 /** Select the best platform installer asset URL while skipping blockmaps and uninstallers. */
 export function findPlatformAsset(
   assets: ReleaseAsset[] | undefined,

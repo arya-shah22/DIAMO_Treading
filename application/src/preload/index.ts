@@ -13,6 +13,7 @@ const api: Api = {
   export: (format, title, rows) => ipcRenderer.invoke('diamo:export', { format, title, rows }),
   exportInvoice: (mode, title, payload) =>
     ipcRenderer.invoke('diamo:exportInvoice', { mode, title, payload }),
+  shareInvoiceWhatsApp: (input) => ipcRenderer.invoke('diamo:shareInvoiceWhatsApp', input),
   backup: (action, options) => ipcRenderer.invoke('diamo:backup', { action, options }),
 }
 

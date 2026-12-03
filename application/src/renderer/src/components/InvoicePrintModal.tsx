@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { FileDown, Printer, X } from 'lucide-react'
+import { FileDown, MessageCircle, Printer, X } from 'lucide-react'
 import type { InvoicePrintPayload, Row } from '../../../shared/contracts'
 import { money } from '../../../shared/math'
 import { ct, displayDate } from './FormFields'
@@ -225,6 +225,13 @@ export function buildInvoicePayload(kind: string, doc: Row, state: Row): Invoice
         emphasis: true,
       })
     } else {
+      for (const exp of (doc.saleExpenses ?? []).filter((e: Row) => e.client_effect !== 'none')) {
+        const isReduce = exp.client_effect === 'reduce'
+        summaryRows.push({
+          label: `${isReduce ? 'Expense Deduction (−)' : 'Extra Expense (+)'} · ${exp.description || 'EXPENSE'}`,
+          main: money(isReduce ? -Number(exp.amount || 0) : Number(exp.amount || 0)),
+        })
+      }
       for (const adj of doc.adjustments ?? []) {
         summaryRows.push({
           label: `Adjustment · ${adj.description || 'ADJUSTMENT'}`,
@@ -417,14 +424,16 @@ export function InvoicePrintModal({
   kind,
   doc,
   state,
+  onSendWhatsApp,
   onClose,
 }: {
   kind: string
   doc: Row
   state: Row
+  onSendWhatsApp?: () => Promise<void> | void
   onClose: () => void
 }) {
-  const [busy, setBusy] = useState<'print' | 'pdf' | null>(null)
+  const [busy, setBusy] = useState<'print' | 'pdf' | 'whatsapp' | null>(null)
   const [statusMsg, setStatusMsg] = useState('')
   const [error, setError] = useState('')
   const payload = buildInvoicePayload(kind, doc, state)
@@ -493,6 +502,29 @@ export function InvoicePrintModal({
               <FileDown size={15} />
               {busy === 'pdf' ? 'Saving PDF…' : 'Save as PDF'}
             </button>
+            {onSendWhatsApp && (
+              <button
+                type="button"
+                className="whatsapp-btn"
+                onClick={async () => {
+                  setBusy('whatsapp')
+                  setError('')
+                  setStatusMsg('')
+                  try {
+                    await onSendWhatsApp()
+                    setStatusMsg('WhatsApp chat opened with invoice text & PDF ready.')
+                  } catch (e) {
+                    setError(e instanceof Error ? e.message : String(e))
+                  } finally {
+                    setBusy(null)
+                  }
+                }}
+                disabled={Boolean(busy)}
+              >
+                <MessageCircle size={15} />
+                {busy === 'whatsapp' ? 'Opening…' : 'WhatsApp'}
+              </button>
+            )}
             <button
               type="button"
               className="primary"

@@ -22,7 +22,7 @@ export function openDatabase(path: string, kind: 'app' | 'company'): Db {
   const version = (
     db.prepare('SELECT max(version) AS v FROM schema_migrations').get() as { v: number }
   ).v
-  if (version > 10) {
+  if (version > 11) {
     throw Error('This database requires a newer application version')
   }
 
@@ -272,6 +272,41 @@ export function openDatabase(path: string, kind: 'app' | 'company'): Db {
       if (kind === 'company') {
         const fkErrors = db.pragma('foreign_key_check') as unknown[]
         if (fkErrors.length) throw Error('Foreign key integrity check failed in v10 migration')
+      }
+    } finally {
+      if (kind === 'company') db.pragma('foreign_keys=ON')
+    }
+  }
+
+  if (version < 11) {
+    if (kind === 'company') db.pragma('foreign_keys=OFF')
+    try {
+      db.transaction(() => {
+        if (kind === 'company') {
+          db.exec(`
+            INSERT OR IGNORE INTO accounts(code,name,kind,control) VALUES
+              ('SALE_EXP','Sale Expenses','expense',1);
+
+            CREATE TABLE IF NOT EXISTS sale_expenses(
+              id INTEGER PRIMARY KEY,
+              sale_id INTEGER NOT NULL REFERENCES sales(id),
+              description TEXT NOT NULL,
+              amount INTEGER NOT NULL CHECK(amount>0),
+              client_effect TEXT NOT NULL CHECK(client_effect IN('add','reduce','none')),
+              paid_mode TEXT NOT NULL CHECK(paid_mode IN('none','separate')),
+              fund_account_id INTEGER REFERENCES accounts(id),
+              CHECK((paid_mode='none' AND fund_account_id IS NULL) OR (paid_mode='separate' AND fund_account_id IS NOT NULL)),
+              CHECK(NOT (client_effect='none' AND paid_mode='none')),
+              CHECK(NOT (client_effect='reduce' AND paid_mode='separate'))
+            );
+            CREATE INDEX IF NOT EXISTS sale_expenses_sale ON sale_expenses(sale_id);
+          `)
+        }
+        db.exec('INSERT INTO schema_migrations(version) VALUES(11)')
+      })()
+      if (kind === 'company') {
+        const fkErrors = db.pragma('foreign_key_check') as unknown[]
+        if (fkErrors.length) throw Error('Foreign key integrity check failed in v11 migration')
       }
     } finally {
       if (kind === 'company') db.pragma('foreign_keys=ON')

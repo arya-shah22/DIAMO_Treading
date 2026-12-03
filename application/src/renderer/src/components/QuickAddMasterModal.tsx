@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, Plus, X } from 'lucide-react'
 import type { Row } from '../../../shared/contracts'
-import { Field } from './FormFields'
+import { DEFAULT_COUNTRY_CODE, joinPhone } from '../../../shared/countries'
+import { Field, PhoneInputField, dismissSelectPickers } from './FormFields'
 
 export type QuickAddTarget =
   | { kind: 'party'; role: 'supplier' | 'customer' | 'broker'; rowIndex?: number }
@@ -38,7 +39,8 @@ export function QuickAddMasterModal({
 
   const [partyForm, setPartyForm] = useState<Row>(() => ({
     name: '',
-    phone: '',
+    phoneCountryCode: DEFAULT_COUNTRY_CODE,
+    phoneNumber: '',
     creditDays: '0',
     roles: target.kind === 'party' ? [target.role] : ['supplier'],
     contactPerson: '',
@@ -55,6 +57,10 @@ export function QuickAddMasterModal({
     hike: defaultHike || '5',
     description: '',
   }))
+
+  useLayoutEffect(() => {
+    dismissSelectPickers(null, '.quick-add-dialog')
+  }, [])
 
   useEffect(() => {
     const input = firstInputWrapRef.current?.querySelector('input')
@@ -76,10 +82,10 @@ export function QuickAddMasterModal({
   const duplicateQuality =
     target.kind === 'quality' && qualityForm.name.trim()
       ? existingQualities.find(
-          (q) =>
-            String(q.name || '').trim().toUpperCase() ===
-            qualityForm.name.trim().toUpperCase(),
-        )
+        (q) =>
+          String(q.name || '').trim().toUpperCase() ===
+          qualityForm.name.trim().toUpperCase(),
+      )
       : null
 
   async function handleSubmit(e: React.FormEvent) {
@@ -98,7 +104,7 @@ export function QuickAddMasterModal({
         setBusy(true)
         await onSaveParty({
           name: partyForm.name,
-          phone: String(partyForm.phone ?? '').trim(),
+          phone: joinPhone(partyForm.phoneCountryCode, partyForm.phoneNumber),
           creditDays: Number(partyForm.creditDays || 0),
           roles: partyForm.roles,
           contactPerson: String(partyForm.contactPerson ?? '').trim(),
@@ -186,10 +192,13 @@ export function QuickAddMasterModal({
                   onChange={(v) => setPartyForm((f) => ({ ...f, name: v }))}
                   required
                 />
-                <Field
+                <PhoneInputField
                   label="Phone"
-                  value={partyForm.phone}
-                  onChange={(v) => setPartyForm((f) => ({ ...f, phone: v }))}
+                  countryCode={partyForm.phoneCountryCode}
+                  number={partyForm.phoneNumber}
+                  onChange={(phoneCountryCode, phoneNumber) =>
+                    setPartyForm((f) => ({ ...f, phoneCountryCode, phoneNumber }))
+                  }
                 />
                 <Field
                   label="Credit days"

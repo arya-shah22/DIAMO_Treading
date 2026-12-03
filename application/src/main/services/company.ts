@@ -24,6 +24,7 @@ import {
 export class CompanyService {
   private beforeFunds: Record<string, { date: string; balance: number }[]> = {}
   private numberOverride?: string
+  private previewMode = false
   constructor(public db: Db) {}
   captureFunds() {
     this.beforeFunds = {}
@@ -211,7 +212,7 @@ export class CompanyService {
         const previous =
           [...(this.beforeFunds[a.id] ?? [])].reverse().find((r) => r.date <= row.entry_date)
             ?.balance ?? 0
-        if (b < 0 && b < previous && !confirm)
+        if (b < 0 && b < previous && !confirm && !this.previewMode)
           throw Error(
             `NEGATIVE_FUNDS: ${a.name} becomes negative on ${row.entry_date}. Review and explicitly confirm to proceed.`,
           )
@@ -300,9 +301,14 @@ export class CompanyService {
     const net = lines.reduce((s, l) => s + l.net, 0)
     let supplier = net,
       stock = net
+    let expAddUnpaid = 0,
+      expAddPaid = 0,
+      expReduce = 0,
+      expSeller = 0
+    const saleExpenses = t.saleExpenses ?? []
     if (kind === 'purchase') {
-      if (t.brokerages.length || t.adjustments.length)
-        throw Error('Purchase cannot contain sale adjustments/brokerage')
+      if (t.brokerages.length || t.adjustments.length || saleExpenses.length)
+        throw Error('Purchase cannot contain sale adjustments, sale expenses or brokerage')
       for (const e of t.expenses) {
         const splits = allocate(
           e.amount,
@@ -317,9 +323,36 @@ export class CompanyService {
         }
       }
       lines.forEach((l) => (l.cost += l.net))
-    } else if (t.expenses.length)
-      throw Error('Use sale adjustments or journal vouchers for sale expenses')
-    const invoice = net + t.adjustments.reduce((s, a) => s + a.amount, 0)
+    } else {
+      if (t.expenses.length)
+        throw Error('Use sale expenses, sale adjustments or journal vouchers for sale expenses')
+      for (const e of saleExpenses) {
+        if (e.paidMode === 'separate') {
+          if (!e.accountId) throw Error('Select a Cash or Bank account for separately paid sale expenses')
+          this.fund(e.accountId)
+        }
+        if (e.clientEffect === 'add') {
+          if (e.paidMode === 'separate') expAddPaid += e.amount
+          else expAddUnpaid += e.amount
+        } else if (e.clientEffect === 'reduce') {
+          if (e.paidMode === 'separate')
+            throw Error('Client-deducted expenses cannot also record a separate Cash/Bank payout')
+          expReduce += e.amount
+        } else {
+          if (e.paidMode !== 'separate')
+            throw Error('Seller-borne sale expenses must select a Cash or Bank account')
+          expSeller += e.amount
+        }
+      }
+    }
+    const adjustmentsTotal = t.adjustments.reduce((s, a) => s + a.amount, 0)
+    const expAddTotal = expAddUnpaid + expAddPaid
+    const expReduceTotal = expReduce
+    const expSellerTotal = expSeller
+    const saleExpenseTotal = expAddPaid + expReduce + expSeller
+    const cashPaidExpenses = expAddPaid + expSeller
+    const invoice = net + adjustmentsTotal + expAddTotal - expReduceTotal
+    const salesCredit = net + adjustmentsTotal + expAddTotal
     if (invoice < 0) throw Error('Invoice total cannot be negative')
     if (
       t.brokerages.some((b) => b.itemIndex === null) &&
@@ -339,7 +372,7 @@ export class CompanyService {
       }
     })
     const brokerTotal = brokerages.reduce((s, b) => s + b.amount, 0)
-    const proceeds = invoice - brokerTotal
+    const proceeds = invoice - brokerTotal - cashPaidExpenses
     const fxRates = [...new Set(lines.map((l) => l.exchangeRate).filter(Boolean))]
     const uniformRate = fxRates.length === 1 ? fxRates[0] : ''
     const allUsd = lines.length > 0 && lines.every((l) => l.priceCurrency === 'USD')
@@ -365,6 +398,13 @@ export class CompanyService {
       net,
       supplier,
       stock,
+      saleExpenses,
+      expAddTotal,
+      expReduceTotal,
+      expSellerTotal,
+      saleExpenseTotal,
+      cashPaidExpenses,
+      salesCredit,
       invoice,
       brokerages,
       brokerTotal,
@@ -687,6 +727,29 @@ export class CompanyService {
         a.description,
         a.amount,
       )
+    const entries = [
+      this.entry('AR', p.invoice),
+      this.entry('SALES', -p.salesCredit),
+      this.entry('COGS', cogs),
+      this.entry('INV', -cogs),
+      this.entry('BROKER_EXP', p.brokerTotal),
+      this.entry('BROKER', -p.brokerTotal),
+      this.entry('SALE_EXP', p.saleExpenseTotal),
+    ]
+    for (const e of p.saleExpenses) {
+      this.run(
+        'INSERT INTO sale_expenses(sale_id,description,amount,client_effect,paid_mode,fund_account_id) VALUES(?,?,?,?,?,?)',
+        id,
+        e.description,
+        e.amount,
+        e.clientEffect,
+        e.paidMode,
+        e.paidMode === 'separate' ? e.accountId : null,
+      )
+      if (e.paidMode === 'separate') {
+        entries.push({ accountId: e.accountId!, debit: 0, credit: e.amount })
+      }
+    }
     for (const b of p.brokerages) {
       const bid = Number(
         this.run(
@@ -709,20 +772,13 @@ export class CompanyService {
         number,
       )
     }
-    const entries = [
-      this.entry('AR', p.invoice),
-      this.entry('SALES', -p.invoice),
-      this.entry('COGS', cogs),
-      this.entry('INV', -cogs),
-      this.entry('BROKER_EXP', p.brokerTotal),
-      this.entry('BROKER', -p.brokerTotal),
-    ]
     if (entries.some((e) => e.debit || e.credit)) {
       const jid = this.journal(t.date, 'sale', id, entries, number)
       this.run('UPDATE sales SET journal_id=? WHERE id=?', jid, id)
     }
     this.openItem(t.partyId, 'sale', id, p.invoice, t.date, addDays(t.date, t.dueDays), number)
     this.stockCheck()
+    this.fundsCheck(t.confirmNegative)
     this.audit('sale', id, 'post', null, t, '', t.date)
     return { id, number, ...p, cogs, profit: p.proceeds - cogs }
   }
@@ -1552,9 +1608,11 @@ export class CompanyService {
             return this.tradePreview(t, 'purchase')
           case 'sale.preview': {
             this.db.exec('SAVEPOINT preview')
+            this.previewMode = true
             try {
               return this.sale(t)
             } finally {
+              this.previewMode = false
               this.db.exec('ROLLBACK TO preview; RELEASE preview')
             }
           }
@@ -1580,9 +1638,11 @@ export class CompanyService {
             return this.opening(t)
           case 'document.previewEdit': {
             this.db.exec('SAVEPOINT edit_preview')
+            this.previewMode = true
             try {
               return this.edit(t)
             } finally {
+              this.previewMode = false
               this.db.exec('ROLLBACK TO edit_preview; RELEASE edit_preview')
             }
           }
@@ -1875,7 +1935,8 @@ export class CompanyService {
         discount,
         paid: settled,
         outstanding,
-        settlement_status: settled === 0 ? 'Pending' : outstanding <= 0 ? 'Paid' : 'Partial',
+        settlement_status:
+          settled === 0 && o.amount > 0 ? 'Pending' : outstanding <= 0 ? 'Paid' : 'Partial',
         overdue: Boolean(o.due_date && o.due_date < q.to),
       }
     })
@@ -1982,6 +2043,22 @@ export class CompanyService {
           ? 0
           : this.one('SELECT coalesce(sum(amount),0) n FROM sale_brokerages WHERE sale_id=?', d.id)
               .n
+      const saleExpenses = this.all(
+        'SELECT e.*,a.name account FROM sale_expenses e LEFT JOIN accounts a ON a.id=e.fund_account_id WHERE e.sale_id=?',
+        d.id,
+      )
+      const cashPaidExpenses =
+        d.status === 'cancelled'
+          ? 0
+          : saleExpenses
+              .filter((e) => e.paid_mode === 'separate')
+              .reduce((s, e) => s + Number(e.amount || 0), 0)
+      const saleExpenseTotal =
+        d.status === 'cancelled'
+          ? 0
+          : saleExpenses
+              .filter((e) => !(e.client_effect === 'add' && e.paid_mode === 'none'))
+              .reduce((s, e) => s + Number(e.amount || 0), 0)
       const items = this.all(
         'SELECT s.*,q.name quality,q.inventory_mode FROM sale_items s JOIN qualities q ON q.id=s.quality_id WHERE s.sale_id=?',
         d.id,
@@ -2007,9 +2084,13 @@ export class CompanyService {
           d.id,
         ),
         adjustments: this.all('SELECT * FROM sale_adjustments WHERE sale_id=?', d.id),
+        saleExpenses,
+        saleExpenseTotal,
+        cashPaidExpenses,
         cogs,
         brokerage,
-        profit: d.status === 'cancelled' ? 0 : d.invoice_total - brokerage - cogs,
+        profit:
+          d.status === 'cancelled' ? 0 : d.invoice_total - brokerage - cashPaidExpenses - cogs,
         outstanding,
         paid_amount: d.status === 'cancelled' ? 0 : Math.max(0, d.invoice_total - outstanding),
         settlement_status:

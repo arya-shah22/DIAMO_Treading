@@ -13,34 +13,55 @@ import {
   EyeOff,
   Gem,
   HandCoins,
+  History,
   Landmark,
   LayoutDashboard,
   LogOut,
   Menu,
+  MessageCircle,
   Package,
+  Pencil,
   Plus,
   Printer,
   Receipt,
+  RotateCcw,
   Search,
   Settings,
   ShieldCheck,
   ShoppingBag,
+  Trash2,
+  UserRound,
   Users,
   X,
 } from 'lucide-react'
-import type { Command, Query, Row, SystemInfo, UpdateInfo } from '../../shared/contracts'
+import type {
+  Command,
+  Query,
+  Row,
+  SoftwareValidityInfo,
+  SystemInfo,
+  UpdateInfo,
+} from '../../shared/contracts'
 import { days, fy, money, today } from '../../shared/math'
+import { DEFAULT_COUNTRY_CODE, joinPhone, splitPhone } from '../../shared/countries'
 import logo from '../../../resources/branding/icon.png'
 import { ConfirmDialog, type ConfirmState } from './components/ConfirmDialog'
 import { col, DataTable, ReportContext } from './components/DataTable'
 import { Drawer, type DrawerSize } from './components/Drawer'
-import { ct, displayDate, Field, ListEditor, units } from './components/FormFields'
+import { ct, displayDate, Field, ListEditor, PhoneInputField, units } from './components/FormFields'
 import {
   ForgotPasswordDrawer,
   OnboardingRecoveryDrawer,
   SettingsRecoveryDrawer,
 } from './components/RecoveryDrawers'
 import { SoftwareInfoPanel, SoftwareUpdateModal } from './components/UpdateModalAndInfo'
+import {
+  DeveloperPasswordModal,
+  SoftwareValidityPanel,
+  ValidityLockedScreen,
+  ValiditySetupScreen,
+  ValidityWarningBanner,
+} from './components/ValidityUI'
 import {
   assignAutoSrToLines,
   certificateVerifyUrl,
@@ -62,9 +83,17 @@ import {
   type QuickAddTarget,
 } from './components/QuickAddMasterModal'
 import {
+  buildInvoicePayload,
   DEFAULT_INVOICE_TERMS,
   InvoicePrintModal,
 } from './components/InvoicePrintModal'
+import {
+  WhatsAppPhoneModal,
+  type PendingWhatsAppRequest,
+} from './components/WhatsAppPhoneModal'
+import { buildWhatsAppInvoiceMessage, extractWhatsAppPhone } from '../../shared/whatsapp'
+
+const WHATSAPP_SHARE_KINDS = new Set(['purchase', 'sale', 'payment', 'loan'])
 
 const pages = [
   ['Overview', 'Dashboard', LayoutDashboard],
@@ -116,7 +145,7 @@ const drawerTitles: Record<string, string> = {
 function getDrawerSize(modal: string): DrawerSize {
   if (['purchase', 'sale', 'opening', 'detail', 'partyProfile', 'payment'].includes(modal))
     return 'xl'
-  if (['journal', 'lot', 'stoneDetail', 'dues'].includes(modal)) return 'lg'
+  if (['party', 'journal', 'lot', 'stoneDetail', 'dues'].includes(modal)) return 'lg'
   return 'md'
 }
 
@@ -143,34 +172,127 @@ export default function App() {
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null)
   const [quickAdd, setQuickAdd] = useState<QuickAddTarget | null>(null)
   const [printDoc, setPrintDoc] = useState<{ kind: string; row: Row } | null>(null)
+  const [pendingWhatsApp, setPendingWhatsApp] = useState<PendingWhatsAppRequest | null>(null)
   const [forgotOpen, setForgotOpen] = useState(false)
   const [loginNotice, setLoginNotice] = useState('')
   const [recoveryModal, setRecoveryModal] = useState<
     'rotateRecovery' | 'enrollPin' | 'removePin' | null
   >(null)
-  const [settingsTab, setSettingsTab] = useState<'general' | 'software'>('general')
+  const [settingsTab, setSettingsTab] = useState<'general' | 'validity' | 'software'>('general')
+  const [devModalTarget, setDevModalTarget] = useState<'lock' | 'settings' | null>(null)
+  const [settingsValidityToken, setSettingsValidityToken] = useState<string | null>(null)
   const [systemInfo, setSystemInfo] = useState<SystemInfo | null>(null)
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
   const [updateModalOpen, setUpdateModalOpen] = useState(false)
 
-  async function refresh(companyId = state.companyId, q = query) {
-    const result = await window.diamo.state(companyId, q)
-    if (result.ok) {
-      setState(result.data)
-      if (Array.isArray(result.data?.backupHistory)) {
-        setBackupHistory(result.data.backupHistory)
+  async function refresh(companyId = state.companyId, q = query): Promise<Row | null> {
+    try {
+      const result = await window.diamo.state(companyId, q)
+      if (result.ok) {
+        setState(result.data)
+        if (result.data?.validity?.locked) {
+          setModal(null)
+          setConfirmState(null)
+          setDetail(null)
+          setPrintDoc(null)
+          setPendingWhatsApp(null)
+          setForgotOpen(false)
+          setRecoveryModal(null)
+        }
+        if (Array.isArray(result.data?.backupHistory)) {
+          setBackupHistory(result.data.backupHistory)
+        }
+        setError('')
+        return result.data
       }
-      setError('')
-    } else {
       setError(result.error)
+      return null
+    } finally {
+      setLoading(false)
     }
-    setLoading(false)
   }
 
   useEffect(() => {
     void refresh(undefined)
   }, [])
+
+  const validityInfo = state.validity as SoftwareValidityInfo | undefined
+  const shortcutAllowedOnLocked = Boolean(
+    validityInfo?.locked &&
+      validityInfo.status !== 'uninitialized' &&
+      validityInfo.shortcutEnabled,
+  )
+  const shortcutAllowedInSettings = Boolean(
+    state.authenticated &&
+      page === 'Settings' &&
+      settingsTab === 'validity' &&
+      validityInfo?.shortcutEnabled,
+  )
+
+  useEffect(() => {
+    if (!shortcutAllowedOnLocked && !shortcutAllowedInSettings) return
+    const isMac = validityInfo?.platform === 'darwin'
+    const onKey = (e: KeyboardEvent) => {
+      const modifierMatch = isMac
+        ? e.metaKey && e.altKey && e.shiftKey && !e.ctrlKey
+        : e.ctrlKey && e.altKey && e.shiftKey && !e.metaKey
+      if (modifierMatch && e.code === 'KeyD') {
+        e.preventDefault()
+        e.stopPropagation()
+        setDevModalTarget(shortcutAllowedOnLocked ? 'lock' : 'settings')
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [shortcutAllowedOnLocked, shortcutAllowedInSettings, validityInfo?.platform])
+
+  useEffect(() => {
+    if (
+      !state.authenticated ||
+      page !== 'Settings' ||
+      settingsTab !== 'validity' ||
+      validityInfo?.permanent
+    ) {
+      setSettingsValidityToken(null)
+    }
+    if (!shortcutAllowedOnLocked && !shortcutAllowedInSettings) {
+      setDevModalTarget(null)
+    }
+  }, [
+    state.authenticated,
+    page,
+    settingsTab,
+    validityInfo?.permanent,
+    shortcutAllowedOnLocked,
+    shortcutAllowedInSettings,
+  ])
+
+  useEffect(() => {
+    if (loading) return
+    const timer = window.setInterval(async () => {
+      const res = await window.diamo.command('validity.status', {})
+      if (!res.ok) return
+      const next = res.data as SoftwareValidityInfo
+      if (
+        !validityInfo ||
+        validityInfo.status !== next.status ||
+        validityInfo.locked !== next.locked ||
+        validityInfo.daysRemaining !== next.daysRemaining ||
+        validityInfo.endDate !== next.endDate
+      ) {
+        await refresh(next.locked ? undefined : state.companyId)
+      }
+    }, 5_000)
+    return () => window.clearInterval(timer)
+  }, [
+    loading,
+    state.companyId,
+    validityInfo?.status,
+    validityInfo?.locked,
+    validityInfo?.daysRemaining,
+    validityInfo?.endDate,
+  ])
 
   useEffect(() => {
     if (state.authenticated) {
@@ -265,11 +387,12 @@ export default function App() {
     input: Row,
     close: boolean,
     opKey?: string,
+    onPosted?: (postedData: Row, freshState: Row) => void | Promise<void>,
   ): Promise<any> {
     setBusy(true)
     setError('')
     try {
-      let result = await window.diamo.command(name, input as never, state.companyId, opKey)
+      const result = await window.diamo.command(name, input as never, state.companyId, opKey)
       if (!result.ok && result.error.startsWith('NEGATIVE_FUNDS:')) {
         const warningText = result.error.replace(/^NEGATIVE_FUNDS:\s*/, '')
         setBusy(false)
@@ -280,11 +403,16 @@ export default function App() {
           danger: true,
           onConfirm: async () => {
             setConfirmState(null)
+            const confirmedInput =
+              name === 'document.edit' && input.input && typeof input.input === 'object'
+                ? { ...input, input: { ...input.input, confirmNegative: true } }
+                : { ...input, confirmNegative: true }
             await executeConfirmed(
               name,
-              { ...input, confirmNegative: true },
+              confirmedInput,
               close,
               crypto.randomUUID(),
+              onPosted,
             )
           },
         })
@@ -303,15 +431,24 @@ export default function App() {
       } else {
         setNotice('Saved successfully')
       }
-      await refresh(
+      const freshState = await refresh(
         name === 'companies.create' || name === 'companies.select'
           ? result.data.id
           : name === 'auth.login'
             ? result.data.companyId
             : state.companyId,
       )
+      if (freshState && onPosted) {
+        await onPosted(result.data, freshState)
+      }
       return result.data
     } catch (e) {
+      const st = await window.diamo.command('validity.status', {})
+      if (st.ok && st.data?.locked) {
+        setModal(null)
+        await refresh(undefined)
+        return null
+      }
       setError(e instanceof Error ? e.message : String(e))
       return null
     } finally {
@@ -319,7 +456,12 @@ export default function App() {
     }
   }
 
-  async function command(name: Command, input: Row, close = true) {
+  async function command(
+    name: Command,
+    input: Row,
+    close = true,
+    onPosted?: (postedData: Row, freshState: Row) => void | Promise<void>,
+  ) {
     setBusy(true)
     setError('')
     try {
@@ -356,12 +498,97 @@ export default function App() {
         modal && name !== 'stone.setStatus'
           ? (form._opKey as string | undefined) || crypto.randomUUID()
           : crypto.randomUUID()
-      return await executeConfirmed(name, input, close, opKey)
+      return await executeConfirmed(name, input, close, opKey, onPosted)
     } catch (e) {
+      const st = await window.diamo.command('validity.status', {})
+      if (st.ok && st.data?.locked) {
+        setModal(null)
+        await refresh(undefined)
+        return null
+      }
       setError(e instanceof Error ? e.message : String(e))
       return null
     } finally {
       setBusy(false)
+    }
+  }
+
+  function findDocInSnapshot(kind: string, docId: number, snap: Row): Row | undefined {
+    const listMap: Record<string, string> = {
+      purchase: 'purchases',
+      sale: 'sales',
+      payment: 'payments',
+      loan: 'loans',
+    }
+    const key = listMap[kind]
+    return key ? (snap[key] ?? []).find((r: Row) => r.id === docId) : undefined
+  }
+
+  async function executeWhatsAppSend(
+    kind: string,
+    doc: Row,
+    activeState: Row,
+    phoneDigits: string,
+  ) {
+    const payload = buildInvoicePayload(kind, doc, activeState)
+    const title = `${payload.billTitle} ${doc.number ?? ''}`.trim()
+    const message = buildWhatsAppInvoiceMessage(kind, doc, payload)
+    setError('')
+    setNotice(`Preparing WhatsApp PDF for ${payload.partyName}…`)
+    const res = await window.diamo.shareInvoiceWhatsApp({
+      companyId: state.companyId,
+      title,
+      phoneDigits,
+      message,
+      payload,
+    })
+    if (!res.ok) throw Error(res.error)
+    setNotice(
+      `PDF saved & WhatsApp ready for ${payload.partyName} (+${phoneDigits}) · ${res.data.pdfPath}`,
+    )
+  }
+
+  async function triggerWhatsAppShare(kind: string, doc: Row, activeState: Row) {
+    const parties: Row[] = activeState.parties ?? state.parties ?? []
+    const partyObj = parties.find((p: Row) => p.id === doc.party_id || p.name === doc.party)
+    const phoneDigits = extractWhatsAppPhone(partyObj?.phone)
+    if (!phoneDigits) {
+      if (!partyObj) {
+        setError('Unable to locate the party record for WhatsApp sharing.')
+        return
+      }
+      setPendingWhatsApp({ kind, doc, party: partyObj })
+      return
+    }
+    await executeWhatsAppSend(kind, doc, activeState, phoneDigits)
+  }
+
+  async function handlePostWhatsApp(
+    kind: 'purchase' | 'sale' | 'payment' | 'loan',
+    posted: Row,
+    fallbackDate: string,
+    freshState: Row,
+  ) {
+    try {
+      let activeState = freshState
+      let doc = findDocInSnapshot(kind, Number(posted?.id), activeState)
+      if (!doc && fallbackDate) {
+        const rangeRes = await window.diamo.state(state.companyId, {
+          from: fallbackDate,
+          to: fallbackDate,
+        })
+        if (rangeRes.ok) {
+          activeState = rangeRes.data
+          doc = findDocInSnapshot(kind, Number(posted?.id), activeState)
+        }
+      }
+      if (!doc) {
+        setError('Transaction saved, but could not load document for WhatsApp sharing.')
+        return
+      }
+      await triggerWhatsAppShare(kind, doc, activeState)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
     }
   }
 
@@ -378,10 +605,12 @@ export default function App() {
       remarks: '',
       reference: '',
       dueDays: Number(state.settings?.default_credit_days ?? 0),
-      active: true,
       inventoryMode: 'bulk',
+      sendWhatsApp: false,
       roles: ['supplier'],
       creditDays: 0,
+      phoneCountryCode: DEFAULT_COUNTRY_CODE,
+      phoneNumber: '',
       lines: [
         {
           qualityId: '',
@@ -393,6 +622,7 @@ export default function App() {
         },
       ],
       expenses: [],
+      saleExpenses: [],
       brokerages: [],
       adjustments: [],
       direction: 'pay',
@@ -416,9 +646,16 @@ export default function App() {
       advances: [],
       loans: [],
       ...row,
+      active: row?.active === undefined ? true : Boolean(row.active),
     }
     if (kind === 'party' && row) {
-      Object.assign(initial, { contactPerson: row.contact_person, creditDays: row.credit_days })
+      const parsedPhone = splitPhone(row.phone)
+      Object.assign(initial, {
+        contactPerson: row.contact_person,
+        creditDays: row.credit_days,
+        phoneCountryCode: parsedPhone.countryCode,
+        phoneNumber: parsedPhone.number,
+      })
     }
     if (kind === 'quality' && row) {
       initial.hike = row.hike_pct
@@ -529,14 +766,14 @@ export default function App() {
             name: form.name,
             roles: form.roles,
             contactPerson: text('contactPerson'),
-            phone: text('phone'),
+            phone: joinPhone(form.phoneCountryCode, form.phoneNumber),
             email: text('email'),
             address: text('address'),
             pan: text('pan'),
             gstin: text('gstin'),
             creditDays: n('creditDays'),
             remarks: text('remarks'),
-            active: form.active,
+            active: Boolean(form.active),
           })
         case 'quality':
           return void command('quality.save', {
@@ -545,7 +782,7 @@ export default function App() {
             description: text('description'),
             hike: form.hike === '' || form.hike == null ? null : String(form.hike),
             inventoryMode: form.inventoryMode === 'individual' ? 'individual' : 'bulk',
-            active: form.active,
+            active: Boolean(form.active),
           })
         case 'bank':
           return void command('bank.save', {
@@ -554,103 +791,149 @@ export default function App() {
             holder: text('holder'),
             number: text('number'),
             ifsc: text('ifsc'),
-            active: form.active,
+            active: Boolean(form.active),
           })
         case 'account':
           return void command('account.save', { name: form.name, kind: form.kind })
         case 'purchase':
-        case 'sale':
-          return void command(modal === 'purchase' ? 'purchase.post' : 'sale.post', {
-            date: form.date,
-            partyId: n('partyId'),
-            dueDays: n('dueDays'),
-            slipNo: text('slipNo'),
-            remarks: text('remarks'),
-            lines: form.lines.map((l: Row) => {
-              const qRow = (state.qualities ?? []).find((q: Row) => q.id === Number(l.qualityId))
-              const isIndividual = qRow?.inventory_mode === 'individual'
-              const s = { ...EMPTY_STONE_SPECS, ...(l.stone ?? {}) }
-              if (s.priceCurrency === 'USD' && (!s.exchangeRate || Number(s.exchangeRate) <= 0)) {
-                throw Error('Enter a valid USD to INR exchange rate for USD-priced stones')
-              }
-              if (modal === 'purchase' && isIndividual) {
+        case 'sale': {
+          const entryKind = modal
+          const entryDate = form.date
+          const shouldSendWhatsApp = !form._edit && Boolean(form.sendWhatsApp)
+          return void command(
+            modal === 'purchase' ? 'purchase.post' : 'sale.post',
+            {
+              date: form.date,
+              partyId: n('partyId'),
+              dueDays: n('dueDays'),
+              slipNo: text('slipNo'),
+              remarks: text('remarks'),
+              lines: form.lines.map((l: Row) => {
+                const qRow = (state.qualities ?? []).find((q: Row) => q.id === Number(l.qualityId))
+                const isIndividual = qRow?.inventory_mode === 'individual'
+                const s = { ...EMPTY_STONE_SPECS, ...(l.stone ?? {}) }
+                if (s.priceCurrency === 'USD' && (!s.exchangeRate || Number(s.exchangeRate) <= 0)) {
+                  throw Error('Enter a valid USD to INR exchange rate for USD-priced stones')
+                }
+                if (modal === 'purchase' && isIndividual) {
+                  return {
+                    qualityId: Number(l.qualityId),
+                    carats: units(l.carats),
+                    rate: String(l.rate || s.rateInr),
+                    less: String(l.less || '0'),
+                    lots: [],
+                    priceCurrency: s.priceCurrency === 'USD' ? 'USD' : 'INR',
+                    exchangeRate: String(s.exchangeRate ?? ''),
+                    rateUsd: String(s.rateUsd ?? ''),
+                    totalUsd: String(s.totalUsd ?? ''),
+                    stone: {
+                      ...s,
+                      srNo: String(s.srNo ?? ''),
+                      availability: s.availability === 'hold' ? 'hold' : 'available',
+                      unbilled: Boolean(s.unbilled),
+                      growth: s.growth === 'CVD' || s.growth === 'HPHT' ? s.growth : '',
+                      priceCurrency: s.priceCurrency === 'USD' ? 'USD' : 'INR',
+                    },
+                  }
+                }
                 return {
                   qualityId: Number(l.qualityId),
                   carats: units(l.carats),
-                  rate: String(l.rate || s.rateInr),
+                  rate: String(l.rate || s.rateInr || ''),
                   less: String(l.less || '0'),
-                  lots: [],
+                  lots: (l.lots ?? []).map((a: Row) => ({
+                    lotId: Number(a.lotId),
+                    carats: units(a.carats),
+                  })),
                   priceCurrency: s.priceCurrency === 'USD' ? 'USD' : 'INR',
                   exchangeRate: String(s.exchangeRate ?? ''),
                   rateUsd: String(s.rateUsd ?? ''),
                   totalUsd: String(s.totalUsd ?? ''),
-                  stone: {
-                    ...s,
-                    srNo: String(s.srNo ?? ''),
-                    availability: s.availability === 'hold' ? 'hold' : 'available',
-                    unbilled: Boolean(s.unbilled),
-                    growth: s.growth === 'CVD' || s.growth === 'HPHT' ? s.growth : '',
-                    priceCurrency: s.priceCurrency === 'USD' ? 'USD' : 'INR',
-                  },
                 }
-              }
-              return {
-                qualityId: Number(l.qualityId),
-                carats: units(l.carats),
-                rate: String(l.rate || s.rateInr || ''),
-                less: String(l.less || '0'),
-                lots: (l.lots ?? []).map((a: Row) => ({
-                  lotId: Number(a.lotId),
-                  carats: units(a.carats),
-                })),
-                priceCurrency: s.priceCurrency === 'USD' ? 'USD' : 'INR',
-                exchangeRate: String(s.exchangeRate ?? ''),
-                rateUsd: String(s.rateUsd ?? ''),
-                totalUsd: String(s.totalUsd ?? ''),
-              }
-            }),
-            expenses: form.expenses.map((x: Row) => ({
-              ...x,
-              amount: units(x.amount),
-              accountId: x.mode === 'separate' ? Number(x.accountId) : null,
-            })),
-            brokerages: form.brokerages.map((x: Row) => ({
-              brokerId: Number(x.brokerId),
-              itemIndex: x.itemIndex === '' || x.itemIndex == null ? null : Number(x.itemIndex),
-              mode: x.mode,
-              value: String(x.value),
-            })),
-            adjustments: form.adjustments.map((x: Row) => ({
-              ...x,
-              amount: units(x.amount),
-            })),
-          })
+              }),
+              expenses:
+                modal === 'purchase'
+                  ? form.expenses.map((x: Row) => ({
+                    ...x,
+                    amount: units(x.amount),
+                    accountId: x.mode === 'separate' ? Number(x.accountId) : null,
+                  }))
+                  : [],
+              saleExpenses:
+                modal === 'sale'
+                  ? (form.saleExpenses ?? []).map((x: Row) => ({
+                    description: x.description,
+                    amount: units(x.amount),
+                    clientEffect: x.clientEffect ?? 'add',
+                    paidMode:
+                      x.clientEffect === 'none'
+                        ? 'separate'
+                        : x.clientEffect === 'reduce'
+                          ? 'none'
+                          : (x.paidMode ?? 'none'),
+                    accountId:
+                      x.clientEffect === 'none' ||
+                        (x.clientEffect !== 'reduce' && x.paidMode === 'separate')
+                        ? x.accountId
+                          ? Number(x.accountId)
+                          : null
+                        : null,
+                  }))
+                  : [],
+              brokerages: form.brokerages.map((x: Row) => ({
+                brokerId: Number(x.brokerId),
+                itemIndex: x.itemIndex === '' || x.itemIndex == null ? null : Number(x.itemIndex),
+                mode: x.mode,
+                value: String(x.value),
+              })),
+              adjustments: form.adjustments.map((x: Row) => ({
+                ...x,
+                amount: units(x.amount),
+              })),
+            },
+            true,
+            shouldSendWhatsApp
+              ? (posted, freshState) =>
+                handlePostWhatsApp(entryKind, posted, entryDate, freshState)
+              : undefined,
+          )
+        }
         case 'payment': {
+          const entryDate = form.date
+          const shouldSendWhatsApp = !form._edit && Boolean(form.sendWhatsApp)
           const allocs = form.automatic
             ? []
             : (form.allocations ?? [])
-                .map((a: Row) => ({
-                  itemId: Number(a.itemId),
-                  amount: units(a.amount || 0),
-                  discount: units(a.discount || 0),
-                }))
-                .filter((a: Row) => a.amount > 0 || a.discount > 0)
+              .map((a: Row) => ({
+                itemId: Number(a.itemId),
+                amount: units(a.amount || 0),
+                discount: units(a.discount || 0),
+              }))
+              .filter((a: Row) => a.amount > 0 || a.discount > 0)
           const cashTotal = form.automatic
             ? units(form.amount || 0)
             : allocs.reduce((s: number, a: Row) => s + a.amount, 0) +
-              units(form.extraAdvance || 0)
-          return void command('payment.post', {
-            date: form.date,
-            partyId: n('partyId'),
-            direction: form.direction,
-            accountId: cashTotal > 0 && form.accountId ? Number(form.accountId) : null,
-            amount: cashTotal,
-            mode: cashTotal === 0 ? text('mode') || 'DISCOUNT ADJUSTMENT' : form.mode,
-            reference: text('reference'),
-            remarks: text('remarks'),
-            automatic: Boolean(form.automatic),
-            allocations: allocs,
-          })
+            units(form.extraAdvance || 0)
+          return void command(
+            'payment.post',
+            {
+              date: form.date,
+              partyId: n('partyId'),
+              direction: form.direction,
+              accountId: cashTotal > 0 && form.accountId ? Number(form.accountId) : null,
+              amount: cashTotal,
+              mode: cashTotal === 0 ? text('mode') || 'DISCOUNT ADJUSTMENT' : form.mode,
+              reference: text('reference'),
+              remarks: text('remarks'),
+              automatic: Boolean(form.automatic),
+              allocations: allocs,
+            },
+            true,
+            shouldSendWhatsApp
+              ? (posted, freshState) =>
+                handlePostWhatsApp('payment', posted, entryDate, freshState)
+              : undefined,
+          )
         }
         case 'advance':
           return void command('advance.apply', {
@@ -659,26 +942,48 @@ export default function App() {
             amount: units(form.amount),
             date: form.date,
           })
-        case 'loan':
-          return void command('loan.post', {
-            date: form.date,
-            partyId: n('partyId'),
-            kind: form.kind,
-            principal: units(form.principal),
-            rate: text('rate'),
-            frequency: form.frequency,
-            returnDate: form.returnDate || null,
-            accountId: n('accountId'),
-            remarks: text('remarks'),
-          })
-        case 'settle':
-          return void command('loan.settle', {
-            id: form.id,
-            date: form.date,
-            accountId: n('accountId'),
-            interest: units(form.interest),
-            close: form.close,
-          })
+        case 'loan': {
+          const entryDate = form.date
+          const shouldSendWhatsApp = !form._edit && Boolean(form.sendWhatsApp)
+          return void command(
+            'loan.post',
+            {
+              date: form.date,
+              partyId: n('partyId'),
+              kind: form.kind,
+              principal: units(form.principal),
+              rate: text('rate'),
+              frequency: form.frequency,
+              returnDate: form.returnDate || null,
+              accountId: n('accountId'),
+              remarks: text('remarks'),
+            },
+            true,
+            shouldSendWhatsApp
+              ? (posted, freshState) =>
+                handlePostWhatsApp('loan', posted, entryDate, freshState)
+              : undefined,
+          )
+        }
+        case 'settle': {
+          const fallbackDate = String(form.loan_date ?? form.date ?? '')
+          const shouldSendWhatsApp = Boolean(form.sendWhatsApp)
+          return void command(
+            'loan.settle',
+            {
+              id: form.id,
+              date: form.date,
+              accountId: n('accountId'),
+              interest: units(form.interest),
+              close: form.close,
+            },
+            true,
+            shouldSendWhatsApp
+              ? (posted, freshState) =>
+                handlePostWhatsApp('loan', posted, fallbackDate, freshState)
+              : undefined,
+          )
+        }
         case 'journal':
           return void command('journal.post', {
             date: form.date,
@@ -846,6 +1151,13 @@ export default function App() {
         amount: a.amount / 100,
         accountId: a.fund_account_id,
       }))
+      values.saleExpenses = (r.saleExpenses ?? []).map((a: Row) => ({
+        description: a.description,
+        amount: a.amount / 100,
+        clientEffect: a.client_effect ?? 'add',
+        paidMode: a.paid_mode ?? 'none',
+        accountId: a.fund_account_id ?? '',
+      }))
       values.brokerages = (r.brokerages ?? []).map((a: Row) => ({
         brokerId: a.broker_id,
         itemIndex: a.item_id ? r.items.findIndex((l: Row) => l.id === a.item_id) : '',
@@ -909,34 +1221,85 @@ export default function App() {
     })
   }
 
+  const actionIconBtn = (
+    label: string,
+    icon: ReactNode,
+    onClick: () => void,
+    className?: string,
+  ) => (
+    <button
+      type="button"
+      className={className}
+      aria-label={label}
+      title={label}
+      onClick={onClick}
+    >
+      {icon}
+    </button>
+  )
+
   const actions = (kind: string) => (r: Row) => (
     <>
-      <button type="button" onClick={() => setPrintDoc({ kind, row: r })}>
-        Print
-      </button>
-      <button
-        type="button"
-        onClick={() => {
-          setDetail({ ...r, _kind: kind })
-          setModal('detail')
-        }}
-      >
-        View
-      </button>
-      {r.status !== 'cancelled' && !r.reversed && (
-        <button type="button" onClick={() => edit(kind, r)}>
-          Edit
-        </button>
-      )}
-      {r.status !== 'cancelled' && !r.reversed && (
-        <button type="button" className="danger-text" onClick={() => requestCancel(kind, r)}>
-          Delete
-        </button>
-      )}
+      {actionIconBtn('Print', <Printer size={14} />, () => setPrintDoc({ kind, row: r }))}
+      {WHATSAPP_SHARE_KINDS.has(kind) &&
+        r.status !== 'cancelled' &&
+        !r.reversed &&
+        actionIconBtn(
+          'Send on WhatsApp',
+          <MessageCircle size={14} />,
+          () =>
+            void triggerWhatsAppShare(kind, r, state).catch((e) =>
+              setError(e instanceof Error ? e.message : String(e)),
+            ),
+          'whatsapp-icon-btn',
+        )}
+      {actionIconBtn('View', <Eye size={14} />, () => {
+        setDetail({ ...r, _kind: kind })
+        setModal('detail')
+      })}
+      {r.status !== 'cancelled' &&
+        !r.reversed &&
+        actionIconBtn('Edit', <Pencil size={14} />, () => edit(kind, r))}
+      {r.status !== 'cancelled' &&
+        !r.reversed &&
+        actionIconBtn('Delete', <Trash2 size={14} />, () => requestCancel(kind, r), 'danger-text')}
     </>
   )
 
   if (loading) return <div className="loading">Loading your workspace…</div>
+
+  if (validityInfo?.status === 'uninitialized') {
+    return (
+      <ValiditySetupScreen
+        validity={validityInfo}
+        logo={logo}
+        onActivated={async () => {
+          setError('')
+          setLoginNotice('')
+          await refresh(undefined)
+        }}
+      />
+    )
+  }
+
+  if (validityInfo?.locked) {
+    return (
+      <>
+        <ValidityLockedScreen validity={validityInfo} logo={logo} />
+        <DeveloperPasswordModal
+          open={devModalTarget === 'lock'}
+          target="lock"
+          validity={validityInfo}
+          onClose={() => setDevModalTarget(null)}
+          onSettingsUnlocked={() => {}}
+          onExtended={async () => {
+            setError('')
+            await refresh(undefined)
+          }}
+        />
+      </>
+    )
+  }
 
   if (!state.authenticated) {
     return (
@@ -957,6 +1320,7 @@ export default function App() {
         >
           <h1>Welcome back</h1>
           <p>Sign in to your account</p>
+          <ValidityWarningBanner validity={validityInfo} />
           {loginNotice && (
             <div className="success banner" role="status">
               <CheckCircle2 size={17} />
@@ -1125,7 +1489,19 @@ export default function App() {
             <div className="form-grid">
               {f('name', 'Party name', 'text', undefined, true)}
               {f('contactPerson', 'Contact person')}
-              {f('phone', 'Phone')}
+              <PhoneInputField
+                label="Phone"
+                countryCode={form.phoneCountryCode ?? DEFAULT_COUNTRY_CODE}
+                number={form.phoneNumber ?? ''}
+                onChange={(phoneCountryCode, phoneNumber) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    phoneCountryCode,
+                    phoneNumber,
+                    _opKey: crypto.randomUUID(),
+                  }))
+                }
+              />
               {f('email', 'Email', 'email')}
               {f('address', 'Address')}
               {f('creditDays', 'Credit days', 'number')}
@@ -1575,6 +1951,104 @@ export default function App() {
                   )}
                 </ListEditor>
                 <ListEditor
+                  title="Sale expenses"
+                  items={form.saleExpenses ?? []}
+                  setItems={(v) => patch('saleExpenses', v)}
+                  empty={{
+                    description: '',
+                    amount: '',
+                    clientEffect: 'add',
+                    paidMode: 'none',
+                    accountId: '',
+                  }}
+                >
+                  {(r, u, i) => {
+                    const effect = r.clientEffect ?? 'add'
+                    const paidMode =
+                      effect === 'none' ? 'separate' : effect === 'reduce' ? 'none' : (r.paidMode ?? 'none')
+                    return (
+                      <>
+                        <Field
+                          label="Description"
+                          value={r.description}
+                          onChange={(v) => u('description', v)}
+                          required
+                        />
+                        <Field
+                          label="Amount ₹"
+                          value={r.amount}
+                          onChange={(v) => u('amount', v)}
+                          type="number"
+                          required
+                        />
+                        <Field
+                          label="Effect on client"
+                          value={effect}
+                          onChange={(v) => {
+                            patch(
+                              'saleExpenses',
+                              (form.saleExpenses ?? []).map((row: Row, idx: number) => {
+                                if (idx !== i) return row
+                                if (v === 'none') {
+                                  return { ...row, clientEffect: 'none', paidMode: 'separate' }
+                                }
+                                if (v === 'reduce') {
+                                  return {
+                                    ...row,
+                                    clientEffect: 'reduce',
+                                    paidMode: 'none',
+                                    accountId: '',
+                                  }
+                                }
+                                return { ...row, clientEffect: 'add' }
+                              }),
+                            )
+                          }}
+                          options={[
+                            { value: 'add', label: 'Add to client bill (+)' },
+                            { value: 'reduce', label: 'Reduce from client bill (−)' },
+                            { value: 'none', label: 'Seller bears (no client change)' },
+                          ]}
+                          required
+                        />
+                        {effect === 'add' && (
+                          <Field
+                            label="Paid from"
+                            value={paidMode}
+                            onChange={(v) => {
+                              patch(
+                                'saleExpenses',
+                                (form.saleExpenses ?? []).map((row: Row, idx: number) =>
+                                  idx === i
+                                    ? {
+                                      ...row,
+                                      paidMode: v,
+                                      accountId: v === 'separate' ? row.accountId : '',
+                                    }
+                                    : row,
+                                ),
+                              )
+                            }}
+                            options={[
+                              { value: 'none', label: 'Bill client only (no Cash/Bank)' },
+                              { value: 'separate', label: 'Paid from Cash / Bank' },
+                            ]}
+                          />
+                        )}
+                        {(effect === 'none' || (effect === 'add' && paidMode === 'separate')) && (
+                          <Field
+                            label="Funds account"
+                            value={r.accountId}
+                            onChange={(v) => u('accountId', v)}
+                            options={funds}
+                            required
+                          />
+                        )}
+                      </>
+                    )
+                  }}
+                </ListEditor>
+                <ListEditor
                   title="Invoice adjustments"
                   items={form.adjustments}
                   setItems={(v) => patch('adjustments', v)}
@@ -1616,15 +2090,26 @@ export default function App() {
                 </div>
               )
             })()}
+            {!form._edit && (
+              <label className="check whatsapp-check">
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.sendWhatsApp)}
+                  onChange={(e) => patch('sendWhatsApp', e.target.checked)}
+                />
+                <MessageCircle size={15} className="whatsapp-check-icon" />
+                <span>Send invoice to client&apos;s WhatsApp</span>
+              </label>
+            )}
           </>
         )
       case 'payment': {
         const cashTotalPaise = form.automatic
           ? Math.round(Number(form.amount || 0) * 100)
           : (form.allocations ?? []).reduce(
-              (s: number, a: Row) => s + Math.round(Number(a.amount || 0) * 100),
-              0,
-            ) + Math.round(Number(form.extraAdvance || 0) * 100)
+            (s: number, a: Row) => s + Math.round(Number(a.amount || 0) * 100),
+            0,
+          ) + Math.round(Number(form.extraAdvance || 0) * 100)
         return (
           <>
             <div className="form-grid">
@@ -1674,6 +2159,17 @@ export default function App() {
               />
               Allocate oldest invoices first; excess becomes an advance
             </label>
+            {!form._edit && (
+              <label className="check whatsapp-check">
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.sendWhatsApp)}
+                  onChange={(e) => patch('sendWhatsApp', e.target.checked)}
+                />
+                <MessageCircle size={15} className="whatsapp-check-icon" />
+                <span>Send invoice to client&apos;s WhatsApp</span>
+              </label>
+            )}
           </>
         )
       }
@@ -1710,35 +2206,48 @@ export default function App() {
         )
       case 'loan':
         return (
-          <div className="form-grid">
-            {f(
-              'kind',
-              'Loan direction',
-              'text',
-              [
-                { value: 'taken', label: 'Loan taken' },
-                { value: 'given', label: 'Loan given' },
-              ],
-              true,
+          <>
+            <div className="form-grid">
+              {f(
+                'kind',
+                'Loan direction',
+                'text',
+                [
+                  { value: 'taken', label: 'Loan taken' },
+                  { value: 'given', label: 'Loan given' },
+                ],
+                true,
+              )}
+              {f('partyId', 'Party', 'text', options('parties'), true)}
+              {f('principal', 'Principal ₹', 'number', undefined, true)}
+              {f('rate', 'Interest rate %', 'number', undefined, true)}
+              {f(
+                'frequency',
+                'Interest basis',
+                'text',
+                [
+                  { value: 'monthly', label: 'Monthly (30 days)' },
+                  { value: 'yearly', label: 'Yearly (365 days)' },
+                ],
+                true,
+              )}
+              {f('date', 'Loan date', 'date', undefined, true)}
+              {f('returnDate', 'Expected return date (optional)', 'date')}
+              {f('accountId', 'Cash / bank account', 'text', funds, true)}
+              {f('remarks', 'Remarks')}
+            </div>
+            {!form._edit && (
+              <label className="check whatsapp-check">
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.sendWhatsApp)}
+                  onChange={(e) => patch('sendWhatsApp', e.target.checked)}
+                />
+                <MessageCircle size={15} className="whatsapp-check-icon" />
+                <span>Send invoice to client&apos;s WhatsApp</span>
+              </label>
             )}
-            {f('partyId', 'Party', 'text', options('parties'), true)}
-            {f('principal', 'Principal ₹', 'number', undefined, true)}
-            {f('rate', 'Interest rate %', 'number', undefined, true)}
-            {f(
-              'frequency',
-              'Interest basis',
-              'text',
-              [
-                { value: 'monthly', label: 'Monthly (30 days)' },
-                { value: 'yearly', label: 'Yearly (365 days)' },
-              ],
-              true,
-            )}
-            {f('date', 'Loan date', 'date', undefined, true)}
-            {f('returnDate', 'Expected return date (optional)', 'date')}
-            {f('accountId', 'Cash / bank account', 'text', funds, true)}
-            {f('remarks', 'Remarks')}
-          </div>
+          </>
         )
       case 'settle':
         return (
@@ -1760,6 +2269,15 @@ export default function App() {
               Uncheck for interest-only payment. Partial principal repayment is not supported.
               Interest must match the selected settlement date.
             </p>
+            <label className="check whatsapp-check">
+              <input
+                type="checkbox"
+                checked={Boolean(form.sendWhatsApp)}
+                onChange={(e) => patch('sendWhatsApp', e.target.checked)}
+              />
+              <MessageCircle size={15} className="whatsapp-check-icon" />
+              <span>Send invoice to client&apos;s WhatsApp</span>
+            </label>
           </>
         )
       case 'journal':
@@ -2335,27 +2853,15 @@ export default function App() {
           ],
           (r) => (
             <>
-              <button
-                type="button"
-                onClick={() => {
-                  setDetail(r)
-                  setModal('partyProfile')
-                }}
-              >
-                Profile
-              </button>
-              <button type="button" onClick={() => open('party', r)}>
-                Edit
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setPartyFilter(String(r.id))
-                  setPage('Party Ledger')
-                }}
-              >
-                Ledger
-              </button>
+              {actionIconBtn('Profile', <UserRound size={14} />, () => {
+                setDetail(r)
+                setModal('partyProfile')
+              })}
+              {actionIconBtn('Edit', <Pencil size={14} />, () => open('party', r))}
+              {actionIconBtn('Ledger', <BookOpen size={14} />, () => {
+                setPartyFilter(String(r.id))
+                setPage('Party Ledger')
+              })}
             </>
           ),
         )
@@ -2373,11 +2879,7 @@ export default function App() {
             col('hike_pct', 'Hike %', (v) => v ?? `Default (${state.settings.global_hike_pct}%)`),
             col('active', 'Status', (v) => (v ? 'Active' : 'Inactive')),
           ],
-          (r) => (
-            <button type="button" onClick={() => open('quality', r)}>
-              Edit
-            </button>
-          ),
+          (r) => actionIconBtn('Edit', <Pencil size={14} />, () => open('quality', r)),
         )
 
       case 'Bank Accounts':
@@ -2395,18 +2897,11 @@ export default function App() {
           ],
           (r) => (
             <>
-              <button type="button" onClick={() => open('bank', r)}>
-                Edit
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setFundFilter(String(r.account_id))
-                  setPage('Cash & Bank')
-                }}
-              >
-                Ledger
-              </button>
+              {actionIconBtn('Edit', <Pencil size={14} />, () => open('bank', r))}
+              {actionIconBtn('Ledger', <BookOpen size={14} />, () => {
+                setFundFilter(String(r.account_id))
+                setPage('Cash & Bank')
+              })}
             </>
           ),
         )
@@ -2499,17 +2994,11 @@ export default function App() {
                   />
                 )),
               ],
-              (r) => (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDetail(r)
-                    setModal('stoneDetail')
-                  }}
-                >
-                  Specs
-                </button>
-              ),
+              (r) =>
+                actionIconBtn('Specs', <Gem size={14} />, () => {
+                  setDetail(r)
+                  setModal('stoneDetail')
+                }),
               false,
             )}
             <h2 className="section-title">Stock lots</h2>
@@ -2523,17 +3012,11 @@ export default function App() {
                 col('available', 'Available ct', ct),
                 col('cost', 'Remaining cost', money),
               ],
-              (r) => (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDetail(r)
-                    setModal('lot')
-                  }}
-                >
-                  Movements
-                </button>
-              ),
+              (r) =>
+                actionIconBtn('Movements', <History size={14} />, () => {
+                  setDetail(r)
+                  setModal('lot')
+                }),
             )}
           </>
         )
@@ -2633,7 +3116,7 @@ export default function App() {
                     .filter((r: Row) => r.status === 'posted')
                     .reduce((s: number, r: Row) => s + r.profit, 0),
                 ),
-                'After COGS and brokerage',
+                'After COGS, brokerage and expenses',
                 <ChartNoAxesCombined size={20} />,
               )}
             </div>
@@ -2735,16 +3218,15 @@ export default function App() {
               (r) => (
                 <>
                   {actions('loan')(r)}
-                  {r.status === 'open' && (
-                    <button type="button" onClick={() => open('settle', r)}>
-                      Settle / interest
-                    </button>
-                  )}
-                  {r.status !== 'cancelled' && (r.paid > 0 || r.closed || r.hasSettlement) && (
-                    <button type="button" onClick={() => requestReverseSettlement(r)}>
-                      Reverse settlement
-                    </button>
-                  )}
+                  {r.status === 'open' &&
+                    actionIconBtn('Settle / interest', <HandCoins size={14} />, () =>
+                      open('settle', r),
+                    )}
+                  {r.status !== 'cancelled' &&
+                    (r.paid > 0 || r.closed || r.hasSettlement) &&
+                    actionIconBtn('Reverse settlement', <RotateCcw size={14} />, () =>
+                      requestReverseSettlement(r),
+                    )}
                 </>
               ),
               false,
@@ -2840,11 +3322,10 @@ export default function App() {
                 col('allocation_date', 'Date', displayDate),
                 col('amount', 'Amount', money),
               ],
-              (r) => (
-                <button type="button" onClick={() => requestReverseAdvance(r)}>
-                  Reverse application
-                </button>
-              ),
+              (r) =>
+                actionIconBtn('Reverse application', <RotateCcw size={14} />, () =>
+                  requestReverseAdvance(r),
+                ),
             )}
           </>
         )
@@ -3190,6 +3671,8 @@ export default function App() {
               role="tablist"
               aria-label="Settings sections"
               onKeyDown={(e) => {
+                const order = ['general', 'validity', 'software'] as const
+                const cur = order.indexOf(settingsTab)
                 if (
                   e.key === 'ArrowRight' ||
                   e.key === 'ArrowLeft' ||
@@ -3199,12 +3682,12 @@ export default function App() {
                   e.preventDefault()
                   const nextTab =
                     e.key === 'Home'
-                      ? 'general'
+                      ? order[0]
                       : e.key === 'End'
-                        ? 'software'
-                        : settingsTab === 'general'
-                          ? 'software'
-                          : 'general'
+                        ? order[order.length - 1]
+                        : e.key === 'ArrowRight'
+                          ? order[(cur + 1) % order.length]
+                          : order[(cur - 1 + order.length) % order.length]
                   setSettingsTab(nextTab)
                   document.getElementById(`tab-settings-${nextTab}`)?.focus()
                 }
@@ -3219,6 +3702,16 @@ export default function App() {
                 onClick={() => setSettingsTab('general')}
               >
                 General &amp; Security
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="tab-settings-validity"
+                aria-selected={settingsTab === 'validity'}
+                tabIndex={settingsTab === 'validity' ? 0 : -1}
+                onClick={() => setSettingsTab('validity')}
+              >
+                Software validity
               </button>
               <button
                 type="button"
@@ -3363,6 +3856,20 @@ export default function App() {
                   ])}
                 </>
               )}
+            </div>
+            <div
+              role="tabpanel"
+              aria-labelledby="tab-settings-validity"
+              hidden={settingsTab !== 'validity'}
+            >
+              <SoftwareValidityPanel
+                validity={validityInfo}
+                unlockToken={settingsValidityToken}
+                onLockControls={() => setSettingsValidityToken(null)}
+                onExtended={async () => {
+                  await refresh(state.companyId)
+                }}
+              />
             </div>
             <div
               role="tabpanel"
@@ -3860,6 +4367,26 @@ export default function App() {
             </>
           )}
 
+          {detail?.saleExpenses?.length > 0 && (
+            <>
+              <h3 className="section-title">Sale expenses</h3>
+              {table('Sale expenses', detail!.saleExpenses, [
+                col('description', 'Description'),
+                col('client_effect', 'Client effect', (v) =>
+                  v === 'add'
+                    ? 'Add to client (+)'
+                    : v === 'reduce'
+                      ? 'Reduce from client (−)'
+                      : 'Seller bears (internal)',
+                ),
+                col('paid_mode', 'Paid by', (v, row) =>
+                  v === 'separate' ? row.account || 'Cash / Bank' : 'No Cash/Bank payout',
+                ),
+                col('amount', 'Amount', money),
+              ])}
+            </>
+          )}
+
           {detail?.brokerages?.length > 0 && (
             <>
               <h3 className="section-title">Brokerage</h3>
@@ -3922,6 +4449,11 @@ export default function App() {
               ],
               ['Discount total', detail?.discount_total ? detail.discount_total : undefined],
               ['Inventory cost', detail?.stock_total],
+              ['Sale expenses (P&L)', detail?.saleExpenseTotal ? detail.saleExpenseTotal : undefined],
+              [
+                'Sale expenses (Cash/Bank)',
+                detail?.cashPaidExpenses ? detail.cashPaidExpenses : undefined,
+              ],
               ['Brokerage', detail?.brokerage],
               ['Cost of goods sold', detail?.cogs],
               ['Trading profit', detail?.profit],
@@ -3966,6 +4498,13 @@ export default function App() {
                       })),
                       ...(detail.expenses ?? []).map((x: Row) => ({
                         Item: `Expense (${x.mode}): ${x.description}`,
+                        Carats: '',
+                        'Rate ₹ / ct': '',
+                        'Less %': '',
+                        Amount: money(x.amount),
+                      })),
+                      ...(detail.saleExpenses ?? []).map((x: Row) => ({
+                        Item: `Sale expense (${x.client_effect === 'add' ? 'Add to client' : x.client_effect === 'reduce' ? 'Reduce from client' : 'Seller bears'}${x.paid_mode === 'separate' ? `, ${x.account || 'Cash/Bank'}` : ''}): ${x.description}`,
                         Carats: '',
                         'Rate ₹ / ct': '',
                         'Less %': '',
@@ -4049,10 +4588,42 @@ export default function App() {
                 {[
                   [
                     'Invoice total',
-                    form._preview.supplier ?? form._preview.invoice,
-                    form._preview.supplierUsd ?? form._preview.invoiceUsd,
+                    modal === 'purchase' ? form._preview.supplier : form._preview.invoice,
+                    modal === 'purchase' ? form._preview.supplierUsd : form._preview.invoiceUsd,
                   ],
-                  ['Inventory cost', form._preview.stock, form._preview.stockUsd],
+                  [
+                    'Added to client (+)',
+                    modal === 'sale' && form._preview.expAddTotal
+                      ? form._preview.expAddTotal
+                      : undefined,
+                    undefined,
+                  ],
+                  [
+                    'Reduced from client (−)',
+                    modal === 'sale' && form._preview.expReduceTotal
+                      ? -form._preview.expReduceTotal
+                      : undefined,
+                    undefined,
+                  ],
+                  [
+                    'Sale expenses (Cash/Bank)',
+                    modal === 'sale' && form._preview.cashPaidExpenses
+                      ? form._preview.cashPaidExpenses
+                      : undefined,
+                    undefined,
+                  ],
+                  [
+                    'Total sale expenses (P&L)',
+                    modal === 'sale' && form._preview.saleExpenseTotal
+                      ? form._preview.saleExpenseTotal
+                      : undefined,
+                    undefined,
+                  ],
+                  [
+                    'Inventory cost',
+                    modal === 'purchase' ? form._preview.stock : undefined,
+                    modal === 'purchase' ? form._preview.stockUsd : undefined,
+                  ],
                   ['Brokerage', form._preview.brokerTotal, undefined],
                   ['Net proceeds', form._preview.proceeds, form._preview.proceedsUsd],
                   ['Cost of goods sold', form._preview.cogs, undefined],
@@ -4080,6 +4651,12 @@ export default function App() {
                   ))}
               </dl>
               <p>Confirm to save this transaction and its accounting entries.</p>
+              {!form._edit && form.sendWhatsApp && (
+                <p className="whatsapp-review-note">
+                  <MessageCircle size={14} />
+                  WhatsApp invoice PDF &amp; summary will open automatically after Confirm &amp; post.
+                </p>
+              )}
             </section>
           )}
           {error && (
@@ -4361,6 +4938,8 @@ export default function App() {
               </div>
             )}
 
+            {page === 'Dashboard' && <ValidityWarningBanner validity={validityInfo} />}
+
             {content()}
           </main>
 
@@ -4487,7 +5066,54 @@ export default function App() {
             kind={printDoc.kind}
             doc={printDoc.row}
             state={state}
+            onSendWhatsApp={
+              WHATSAPP_SHARE_KINDS.has(printDoc.kind) &&
+                printDoc.row.status !== 'cancelled' &&
+                !printDoc.row.reversed
+                ? () => triggerWhatsAppShare(printDoc.kind, printDoc.row, state)
+                : undefined
+            }
             onClose={() => setPrintDoc(null)}
+          />
+        )}
+
+        {pendingWhatsApp && (
+          <WhatsAppPhoneModal
+            partyName={String(pendingWhatsApp.party.name ?? pendingWhatsApp.doc.party ?? 'Party')}
+            docLabel={
+              pendingWhatsApp.doc.number
+                ? String(pendingWhatsApp.doc.number)
+                : pendingWhatsApp.kind.toUpperCase()
+            }
+            onSavePhoneAndSend={async (joinedPhone) => {
+              const req = pendingWhatsApp
+              const p = req.party
+              const saveRes = await window.diamo.command(
+                'party.save',
+                {
+                  id: p.id,
+                  name: p.name,
+                  roles: Array.isArray(p.roles) ? p.roles : ['supplier'],
+                  contactPerson: String(p.contact_person ?? ''),
+                  phone: joinedPhone,
+                  email: String(p.email ?? ''),
+                  address: String(p.address ?? ''),
+                  pan: String(p.pan ?? ''),
+                  gstin: String(p.gstin ?? ''),
+                  creditDays: Number(p.credit_days ?? 0),
+                  remarks: String(p.remarks ?? ''),
+                  active: Boolean(p.active),
+                } as never,
+                state.companyId,
+              )
+              if (!saveRes.ok) throw Error(saveRes.error)
+              const freshState = (await refresh(state.companyId)) ?? state
+              const phoneDigits = extractWhatsAppPhone(joinedPhone)
+              if (!phoneDigits) throw Error('Enter a valid WhatsApp phone number.')
+              setPendingWhatsApp(null)
+              await executeWhatsAppSend(req.kind, req.doc, freshState, phoneDigits)
+            }}
+            onSkip={() => setPendingWhatsApp(null)}
           />
         )}
 
@@ -4527,6 +5153,19 @@ export default function App() {
             void openExternalUrl(url)
           }}
         />
+
+        {validityInfo && (
+          <DeveloperPasswordModal
+            open={devModalTarget === 'settings'}
+            target="settings"
+            validity={validityInfo}
+            onClose={() => setDevModalTarget(null)}
+            onSettingsUnlocked={(token) => setSettingsValidityToken(token)}
+            onExtended={async () => {
+              await refresh(state.companyId)
+            }}
+          />
+        )}
       </div>
     </ReportContext.Provider>
   )

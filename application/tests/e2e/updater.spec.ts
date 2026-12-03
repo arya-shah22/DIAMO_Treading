@@ -73,6 +73,10 @@ test('Software Info tab, offline-safe update checker, post-login update modal & 
   })
 
   try {
+    await expect(page.getByRole('heading', { name: 'Software validity setup' })).toBeVisible()
+    await page.getByLabel('Developer password', { exact: true }).fill('Admin@AryaShah')
+    await page.getByRole('button', { name: 'Activate software', exact: true }).click()
+
     await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible()
 
     // Unauthenticated callers cannot query system info, check updates, or open external URLs
